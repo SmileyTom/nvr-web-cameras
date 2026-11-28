@@ -26,6 +26,10 @@
           <input id="day" type="date" aria-label="Datum">
           <button id="day-next" type="button" aria-label="Nächster Tag" title="Nächster Tag">›</button>
           <button id="day-today" type="button">Heute</button>
+          <div class="view-switch" role="group" aria-label="Darstellung">
+            <button type="button" data-view="timeline" aria-pressed="true" aria-label="Zeitstrahl" title="Zeitstrahl"><svg viewBox="0 0 24 24"><path d="M3 7h18M3 12h18M3 17h18"/><path d="M8 5v4M14 10v4M11 15v4"/></svg></button>
+            <button type="button" data-view="gallery" aria-pressed="false" aria-label="Galerie" title="Galerie"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/></svg></button>
+          </div>
         </div>
         <div class="chips" id="archive-cameras" aria-label="Kameras filtern"></div>
         <div class="chips" id="archive-types" aria-label="Art filtern"></div>
@@ -33,10 +37,11 @@
     </header>
     <section id="empty" class="empty"><div class="empty-symbol">◉</div><h2>Wähle eine Kamera</h2><p>Die Verbindung beginnt erst, wenn du oben eine Kamera einschaltest.</p></section>
     <section id="grid" class="camera-grid" aria-live="polite"></section>
-    <section id="archive" class="archive" aria-label="Archiv">
+    <section id="archive" class="archive" aria-label="Archiv" data-view="timeline">
+      <div class="archive-main">
       <div class="stage" id="stage" data-state="empty">
         <video id="record-video" playsinline aria-label="Wiedergabe der Aufzeichnung"></video>
-        <div class="stage-empty" id="stage-empty"><div class="empty-symbol">▶</div><p>Wähle eine Aufzeichnung aus der Liste.</p></div>
+        <div class="stage-empty" id="stage-empty"><div class="empty-symbol">▶</div><p>Wähle eine Aufzeichnung aus der Liste oder tippe in den Zeitstrahl.</p></div>
         <div class="stage-top"><span class="type-dot" id="stage-dot"></span><strong id="stage-title"></strong><span id="stage-time"></span></div>
         <p class="stage-status" id="stage-status" role="status" hidden></p>
         <div class="stage-controls">
@@ -53,6 +58,13 @@
           </div>
         </div>
       </div>
+      <div class="timeline" id="timeline">
+        <canvas aria-label="Zeitstrahl: ziehen zum Verschieben, Mausrad oder zwei Finger zum Zoomen, tippen zum Abspielen"></canvas>
+        <div class="timeline-zoom"><button type="button" data-zoom="out" aria-label="Mehr Zeit zeigen" title="Mehr Zeit zeigen">−</button><button type="button" data-zoom="in" aria-label="Weniger Zeit zeigen" title="Weniger Zeit zeigen">+</button></div>
+        <div class="timeline-tip" id="timeline-tip" hidden></div>
+      </div>
+      </div>
+      <div class="gallery" id="gallery" aria-label="Galerie"></div>
       <aside class="archive-list">
         <p class="archive-status" id="archive-status" role="status"></p>
         <div class="archive-items" id="archive-items"></div>

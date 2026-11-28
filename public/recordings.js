@@ -2,6 +2,8 @@
 // via Home Assistant (cameras-unifi, /unifi-live) – filters in the browser and plays clips.
 // All times are real Unix seconds. NVR clips start at the keyframe before the requested second;
 // /archive/api/clip tells where exactly.
+import {Timeline} from './timeline.js';
+
 const cfg = window.CAMERAS_CONFIG;
 const NVR_API = '/archive';
 const UNIFI_API = '/unifi-live';
@@ -38,6 +40,9 @@ const list = $('#archive-items');
 const listStatus = $('#archive-status');
 const stageStatus = $('#stage-status');
 const progress = $('#stage-progress');
+const archive = $('#archive');
+const gallery = $('#gallery');
+const tip = $('#timeline-tip');
 
 const prefs = loadPrefs();
 const state = {
@@ -52,6 +57,8 @@ const state = {
   kinds: new Set(prefs.kinds ?? ['motion', 'person', 'vehicle', 'animal', 'alarm']),
   auto: prefs.auto ?? true,
   speed: SPEEDS.includes(prefs.speed) ? prefs.speed : 1,
+  view: prefs.view === 'gallery' ? 'gallery' : 'timeline',
+  bars: [],             // what the timeline shows
   clip: null,           // {id, from, end, first (real start in s once known), fresh, retries}
   range: [0, 1],        // real seconds covered by the progress bar
 };
@@ -65,7 +72,7 @@ function loadPrefs() {
 function savePrefs() {
   try {
     localStorage.setItem('cameras.archive.v2', JSON.stringify({
-      cameraRefs: [...state.cameras], kinds: [...state.kinds], auto: state.auto, speed: state.speed,
+      cameraRefs: [...state.cameras], kinds: [...state.kinds], auto: state.auto, speed: state.speed, view: state.view,
     }));
   } catch { /* private mode – preferences are optional */ }
 }
@@ -73,6 +80,10 @@ function isoDay(date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 function today() { return isoDay(new Date()); }
+function dayBounds(day) {
+  const [y, m, d] = day.split('-').map(Number);
+  return [new Date(y, m - 1, d).getTime() / 1000, new Date(y, m - 1, d + 1).getTime() / 1000];
+}
 function shiftDay(day, delta) {
   const [y, m, d] = day.split('-').map(Number);
   return isoDay(new Date(y, m - 1, d + delta));
@@ -200,7 +211,113 @@ setInterval(() => {
 function applyFilter() {
   state.filtered = state.items.filter(item => state.cameras.has(item.camera) && item.kinds.some(kind => state.kinds.has(kind)));
   renderList();
+  updateTimeline();
+  if (state.view === 'gallery') renderGallery();
 }
+
+// ---------- timeline ----------
+const timeline = new Timeline($('#timeline'), {onPick: pickMoment, onHover: hoverMoment});
+
+function updateTimeline() {
+  const [start, end] = dayBounds(state.day);
+  timeline.setDay(start, end, state.day === today() ? Date.now() / 1000 : null);
+  const lanes = cameraRefs.filter(ref => state.cameras.has(ref)).map(ref => ({ref, icon: allCameras.get(ref).icon, name: allCameras.get(ref).name}));
+  // continuous recordings are always shown (grey): they tell where there is something to watch
+  state.bars = state.items
+    .filter(item => state.cameras.has(item.camera) && (item.kind === 'continuous' || item.kinds.some(kind => state.kinds.has(kind))))
+    .map(item => ({lane: item.camera, start: item.start, end: item.end, kind: item.kind, coverage: item.kind === 'continuous', item}));
+  timeline.setData(lanes, state.bars);
+}
+setInterval(() => { if (state.day === today()) timeline.setDay(...dayBounds(state.day), Date.now() / 1000); }, 30_000);
+
+// the recording at a moment in one lane: an event if there is one, else a continuous recording
+function barAt(time, lane) {
+  const covering = state.bars.filter(bar => bar.lane === lane && bar.start <= time && bar.end >= time);
+  return covering.find(bar => !bar.coverage) || covering[0] || null;
+}
+
+function pickMoment({time, lane}) {
+  if (!lane) return;
+  const hit = barAt(time, lane);
+  if (hit) { play(hit.item, time); return; }
+  // nothing recorded there: take the next recording of that camera (or the last one before)
+  const own = state.bars.filter(bar => bar.lane === lane);
+  const next = own.filter(bar => bar.start > time).sort((a, b) => a.start - b.start)[0]
+    || own.filter(bar => bar.end < time).sort((a, b) => b.end - a.end)[0];
+  if (next) play(next.item);
+  else flash(`Keine Aufnahme von ${allCameras.get(lane)?.name || lane} an diesem Tag`);
+}
+
+function hoverMoment(point) {
+  if (!point || !point.lane) { tip.hidden = true; return; }
+  const hit = barAt(point.time, point.lane);
+  const cam = allCameras.get(point.lane);
+  const parts = [`${cam?.icon ?? ''} ${cam?.name ?? ''}`.trim(), timeOf(point.time)];
+  if (hit) parts.push(kindLabel(hit.item));
+  tip.replaceChildren();
+  if (hit?.item.thumbUrl) { const image = document.createElement('img'); image.src = hit.item.thumbUrl; image.alt = ''; tip.append(image); }
+  const text = document.createElement('span'); text.textContent = parts.join(' · '); tip.append(text);
+  const width = $('#timeline').clientWidth;
+  tip.style.left = `${Math.max(95, Math.min(width - 95, point.x))}px`;
+  tip.hidden = false;
+}
+
+// ---------- gallery ----------
+function renderGallery() {
+  const fragment = document.createDocumentFragment();
+  let hour = -1;
+  for (const [index, item] of state.filtered.entries()) {
+    const date = new Date(item.start * 1000);
+    if (date.getHours() !== hour) {
+      hour = date.getHours();
+      const head = document.createElement('h3'); head.className = 'hour';
+      head.textContent = `${String(hour).padStart(2, '0')}:00`;
+      fragment.append(head);
+    }
+    const card = document.createElement('button');
+    card.type = 'button'; card.className = 'card'; card.dataset.index = index; card.dataset.kind = item.kind;
+    card.title = `${kindLabel(item)} · ${camera(item)?.archiveName || cameraName(item)}`;
+    const picture = document.createElement('span'); picture.className = 'card-picture';
+    picture.textContent = camera(item)?.icon || '▶';
+    if (item.thumbUrl) {
+      const image = document.createElement('img');
+      image.loading = 'lazy'; image.decoding = 'async'; image.alt = ''; image.src = item.thumbUrl;
+      image.addEventListener('error', () => image.remove());
+      picture.append(image);
+    }
+    const length = document.createElement('span'); length.className = 'card-length'; length.textContent = clock(item.end - item.start);
+    picture.append(length);
+    const info = document.createElement('span'); info.className = 'card-info';
+    const dot = document.createElement('span'); dot.className = 'type-dot';
+    const name = document.createElement('span'); name.className = 'card-camera'; name.textContent = cameraName(item);
+    const time = document.createElement('time'); time.textContent = timeOf(item.start);
+    info.append(dot, name, time);
+    card.append(picture, info);
+    fragment.append(card);
+  }
+  if (!state.filtered.length) {
+    const empty = document.createElement('p'); empty.className = 'archive-status'; empty.textContent = listStatus.textContent;
+    fragment.append(empty);
+  }
+  gallery.replaceChildren(fragment);
+}
+gallery.addEventListener('click', event => {
+  const card = event.target.closest('.card');
+  if (!card) return;
+  setView('timeline');
+  play(state.filtered[Number(card.dataset.index)]);
+});
+
+function setView(view) {
+  state.view = view;
+  archive.dataset.view = view;
+  for (const button of document.querySelectorAll('[data-view]')) {
+    if (button.tagName === 'BUTTON') button.setAttribute('aria-pressed', String(button.dataset.view === view));
+  }
+  if (view === 'gallery') { if (!video.paused) video.pause(); renderGallery(); }
+  savePrefs();
+}
+for (const button of document.querySelectorAll('button[data-view]')) button.addEventListener('click', () => setView(button.dataset.view));
 
 function renderList() {
   const fragment = document.createDocumentFragment();
@@ -291,6 +408,7 @@ function play(item, from = item?.start, keepRange = false) {
   video.poster = fresh && item.source === 'nvr' && item.thumbUrl ? item.thumbUrl : '';
   startStream();
   updateClock();
+  if (fresh) timeline.reveal(from);
   markCurrent();
   updateNavButtons();
   wake();
@@ -327,6 +445,7 @@ function updateClock() {
   $('#stage-time').textContent = `${dateOf(now)} · ${timeOf(now)} · ${kindLabel(item)}`;
   $('#stage-played').style.width = `${Math.max(0, Math.min(100, (now - state.range[0]) / rangeLength() * 100))}%`;
   $('#stage-clock').textContent = `${clock(now - state.range[0])} / ${clock(rangeLength())}`;
+  timeline.setPlayhead(now, !video.paused);
 }
 
 function stopVideo() {
@@ -446,6 +565,7 @@ window.addEventListener('pagehide', stopVideo);
 
 buildChips();
 syncButtons();
+setView(state.view);
 state.day = today();
 dayInput.value = state.day;
 $('#day-next').disabled = true;

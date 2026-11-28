@@ -5,7 +5,7 @@ Schlanke Browser-App für die Live-Ansicht und Archivsuche von **SANNCE-/JUAN-ba
 - **Live-Ansicht** jeder NVR-Kamera direkt im Browser: KP2P über WebSocket, H.265-Decodierung mit WebCodecs
 - **UniFi-Protect-Livebilder** über einen kleinen Node-Dienst. Der API-Schlüssel und die RTSPS-Adressen bleiben auf dem Server.
 - **UniFi-Protect-Archiv** über Home Assistant (Integration „UniFi Protect“): Ereignisse mit Art (Person, Fahrzeug, Tier, Bewegung …) und Vorschaubild erscheinen in derselben Archivliste wie die NVR-Aufnahmen. Das Video (bei Protect 4K/AV1) wird serverseitig in H.264 umgewandelt.
-- **Archiv** als eigene Ansicht (Umschalter Live/Archiv, die Live-Streams pausieren dort): ganzer Tag auf einen Blick, Tag vor/zurück, Filter nach Kamera und Art, großer Player mit ausblendenden Overlays, automatisch weiter zur nächsten Aufzeichnung, Geschwindigkeit 1×/2×/4×, Vollbild, Tastatur (Leertaste, ←/→, F). Vorschaubilder je Aufzeichnung, Springen an jede Stelle, korrekte Uhrzeit trotz NVR-Zeitstempeln in Ortszeit. Suche und Wiedergabe laufen im Dienst `cameras-archive`, die Clips werden dort in browserfreundliches MP4 umgewandelt.
+- **Archiv** als eigene Ansicht (Umschalter Live/Archiv, die Live-Streams pausieren dort): ganzer Tag auf einen Blick, Tag vor/zurück, Filter nach Kamera und Art, großer Player mit ausblendenden Overlays, automatisch weiter zur nächsten Aufzeichnung, Geschwindigkeit 1×/2×/4×, Vollbild, Tastatur (Leertaste, ←/→, F). **Zeitstrahl** mit einer Spur je Kamera (ziehen, zoomen per Mausrad oder zwei Fingern, antippen zum Abspielen; grau = Daueraufnahme, farbig = Ereignisse) oder **Galerie** mit Vorschaubildern. Vorschaubilder je Aufzeichnung, Springen an jede Stelle, korrekte Uhrzeit trotz NVR-Zeitstempeln in Ortszeit. Suche und Wiedergabe laufen im Dienst `cameras-archive`, die Clips werden dort in browserfreundliches MP4 umgewandelt.
 - Kameras einzeln oder alle zusammen einschalten. Verbindungen starten erst beim Einschalten und schließen, wenn der Tab ausgeblendet wird.
 - Die UniFi-Qualität passt sich der Zahl der gleichzeitig geöffneten Kameras an.
 - Statusleuchte je Kamera: grün nur bei tatsächlich empfangenen Bildern
@@ -22,7 +22,8 @@ public/            Browser-App (statisch, von Apache ausgeliefert)
   mode.js            Umschalter Live/Archiv (#live / #archiv)
   app.js             NVR-Live (KP2P/WebSocket, WebCodecs)
   unifi.js           UniFi-Protect-Live
-  recordings.js      Archiv: Tagesliste, Filter und Wiedergabe (archive.css)
+  recordings.js      Archiv: Tagesliste, Filter, Galerie und Wiedergabe (archive.css)
+  timeline.js        Zeitstrahl des Archivs (Canvas)
 archive/           Node-Dienst: Tagessuche am NVR, Archivclips per KP2P → ffmpeg → MP4, Vorschaubilder
 unifi/             Node-Dienst: Live (Protect-API → RTSPS → ffmpeg → MP4) und Archiv (Home Assistant → ffmpeg → MP4)
 deployment/        Beispiele für Apache-vHost und Docker-Compose

@@ -83,9 +83,12 @@ function replayRequest(channel, start, end, type) {
 
 // Opens a replay session and hands every H.265 frame (starting with a complete keyframe) to onFrame.
 // The NVR starts at the keyframe before `start`, i.e. up to ~20 s early. Returns stop().
+// Large frames (daytime keyframes) arrive in several packets: only the first carries the frame
+// header, the following ones are plain data and belong to that frame.
 function replay(channel, start, end, type, {onFrame, onEnd, onError}) {
   const sid = 1 + Math.floor(Math.random() * 10000);
   let stage = 'arq', ticket = 0, stopped = false, started = false, serial = Promise.resolve();
+  let assembling = null;   // {keep, parts, timestamp, key}
   const ws = new WebSocket(`ws://${host}:10000/`); ws.binaryType = 'arraybuffer';
   const ping = setInterval(() => { if (stage === 'replay') send(17, new Uint8Array(96)); }, 10000);
 
@@ -102,6 +105,19 @@ function replay(channel, start, end, type, {onFrame, onEnd, onError}) {
     if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close();
   }
   function fail(error) { if (stopped) return; stop(); onError(error); }
+  function flush() {
+    const frame = assembling;
+    assembling = null;
+    if (!frame?.keep || stopped) return;
+    const bytes = frame.parts.length === 1 ? frame.parts[0] : concat(...frame.parts);
+    if (!started) {
+      if (!frame.key) return;
+      const types = nalTypes(bytes);
+      if (![32, 33, 34].every(t => types.has(t)) || ![19, 20, 21].some(t => types.has(t))) return;
+      started = true;
+    }
+    onFrame(bytes, frame.timestamp, frame.key);
+  }
   async function handle(data) {
     if (stopped) return;
     const bytes = new Uint8Array(data);
@@ -113,35 +129,33 @@ function replay(channel, start, end, type, {onFrame, onEnd, onError}) {
       if (error) throw new Error(`NVR-Verbindung ${error}`);
       stage = 'auth'; send(19, api(10, concat(await encryptName(nvrUser), await encryptName(nvrPassword)))); return;
     }
-    if (cmd !== 19 && cmd !== 43 || payload.length < 24) return;
-    const magic = num(payload, 0);
-    if (magic === 0x4b503250) {
+    if (cmd !== 19 && cmd !== 43 || !payload.length) return;
+    const magic = payload.length >= 4 ? num(payload, 0) : 0;
+    if (magic === 0x4b503250 && payload.length >= 24) {
       const result = new DataView(payload.buffer, payload.byteOffset).getInt32(16, true);
       if (result) throw new Error(`NVR-Antwort ${result}`);
       if (num(payload, 12) === 11 && stage === 'auth') { stage = 'replay'; send(19, api(40, replayRequest(channel, start, end, type))); }
       return;
     }
-    if (magic === 0x4652414e) payload = payload.slice(40);
-    else if (magic !== 0x4652414d) return;
-    if (payload.length < 65 || num(payload, 8) !== 1 || num(payload, 28) !== channel) return;
-    const frameType = num(payload, 24);
-    if (frameType !== 1 && frameType !== 2) return;
-    // The NVR may interleave the H.264 substream with the H.265 main stream; use the main stream only.
-    if (!new TextDecoder().decode(payload.slice(40, 48)).startsWith('H265')) return;
-    const frame = payload.slice(64);
-    if (!started) {
-      if (frameType !== 1) return;
-      const types = nalTypes(frame);
-      if (![32, 33, 34].every(t => types.has(t)) || ![19, 20, 21].some(t => types.has(t))) return;
-      started = true;
+    if (magic !== 0x4652414e && magic !== 0x4652414d) {
+      if (assembling?.keep) assembling.parts.push(payload);   // rest of a large frame
+      return;
     }
-    const timestamp = Number(new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getBigUint64(16, true));
-    onFrame(frame, timestamp, frameType === 1);
+    flush();
+    if (magic === 0x4652414e) payload = payload.slice(40);
+    const frameType = payload.length >= 65 ? num(payload, 24) : 0;
+    // The NVR may interleave the H.264 substream with the H.265 main stream; use the main stream only.
+    const keep = payload.length >= 65 && num(payload, 8) === 1 && num(payload, 28) === channel
+      && (frameType === 1 || frameType === 2) && new TextDecoder().decode(payload.slice(40, 48)).startsWith('H265');
+    assembling = {
+      keep, parts: keep ? [payload.slice(64)] : [], key: frameType === 1,
+      timestamp: keep ? Number(new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getBigUint64(16, true)) : 0,
+    };
   }
   ws.onopen = () => ws.send(concat(OPEN_PREFIX, u32(sid)));
   ws.onmessage = event => { serial = serial.then(() => handle(event.data)).catch(fail); };
   ws.onerror = () => fail(new Error('NVR-WebSocket-Fehler'));
-  ws.onclose = () => { if (!stopped) { stop(); onEnd(); } };
+  ws.onclose = () => { serial = serial.then(() => { if (!stopped) { flush(); stop(); onEnd(); } }); };
   return stop;
 }
 
