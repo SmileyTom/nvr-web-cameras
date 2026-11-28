@@ -25,6 +25,7 @@ public/            Browser-App (statisch, von Apache ausgeliefert)
   unifi.js           UniFi-Protect-Live
   recordings.js      Archiv: Tagesliste, Filter, Galerie und Wiedergabe (archive.css)
   timeline.js        Zeitstrahl des Archivs (Canvas)
+  stream.js          spielt die MP4-Streams der Dienste ab (auf iPhone/iPad über Media Source)
 archive/           Node-Dienst: Tagessuche am NVR, Archivclips per KP2P → ffmpeg → MP4, Vorschaubilder
 unifi/             Node-Dienst: Live (Protect-API → RTSPS → ffmpeg → MP4) und Archiv (Home Assistant → ffmpeg → MP4)
 deployment/        Beispiele für Apache-vHost und Docker-Compose
@@ -68,6 +69,10 @@ Ohne UniFi Protect lässt du `cameras-unifi`, den Proxy `/unifi-live/` und die `
 ## Browser
 
 Der NVR-Live-Player erwartet H.265-Streams. Dafür braucht der Browser WebCodecs mit HEVC-Unterstützung, also aktuelle Versionen von Safari, Chrome oder Edge mit Hardware-Decoder. Die Seite muss über HTTPS laufen (sicherer Kontext).
+
+UniFi-Livebilder und das Archiv kommen als fortlaufende MP4-Streams. Chrome, Edge und Firefox spielen sie direkt ab. Safari auf iPhone und iPad (und jeder andere Browser unter iOS) braucht dafür Media Source: auf dem iPhone ab iOS 17.1, auf dem iPad schon länger. Mit `?mse` in der Adresse lässt sich dieser Weg auch in anderen Browsern ausprobieren. Auf dem iPhone gibt es kein echtes Vollbild für Seitenelemente, dort füllt das Bild stattdessen das ganze Browserfenster.
+
+**In Home Assistant eingebettet:** Ein eingebetteter Rahmen zählt nur als sicher, wenn auch Home Assistant selbst über HTTPS geöffnet ist. Läuft die Home-Assistant-App über `http://…:8123`, fehlen Verschlüsselung und H.265-Decoder, und die NVR-Livebilder zeigen einen Hinweis. Abhilfe: Home Assistant (auch in der App als interne URL) über HTTPS öffnen.
 
 ## Sicherheit
 

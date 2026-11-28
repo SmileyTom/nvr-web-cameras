@@ -1,3 +1,5 @@
+import {setStream, clearStream} from './stream.js';
+
 const cameras = Object.fromEntries((window.CAMERAS_CONFIG.unifi || []).map(c => [c.key, c.name]));
 const grid = document.querySelector('#grid');
 const buttons = [...document.querySelectorAll('[data-unifi]')];
@@ -23,10 +25,26 @@ function cardFor(id) {
   video.setAttribute('aria-label', `Livebild ${cameras[id]}`);
   const overlay = document.createElement('div'); overlay.className = 'overlay'; overlay.textContent = 'Warte auf Verbindung …';
   picture.append(video, overlay); card.append(header, picture);
-  video.addEventListener('playing', () => { card.dataset.state = 'live'; status.textContent = 'Live'; picture.classList.add('has-image'); });
+  video.addEventListener('playing', () => { card.dataset.state = 'live'; status.textContent = 'Live'; picture.classList.add('has-image'); card.retries = 0; });
   video.addEventListener('waiting', () => { card.dataset.state = 'waiting'; status.textContent = 'Lade …'; });
-  video.addEventListener('error', () => { card.dataset.state = 'waiting'; status.textContent = 'Fehler'; overlay.textContent = 'Stream nicht verfügbar'; });
-  picture.addEventListener('click', () => { if (video.paused && video.hasAttribute('src')) video.play().catch(() => {}); });
+  video.addEventListener('error', () => {
+    if (!video.hasAttribute('src')) return;
+    card.dataset.state = 'waiting'; status.textContent = 'Fehler'; overlay.textContent = 'Stream nicht verfügbar';
+    // a stream that was just switched off may still count on the server for a moment: try again
+    card.retries = (card.retries || 0) + 1;
+    if (card.retries > 5) return;
+    status.textContent = 'Neuer Versuch …';
+    clearTimeout(card.retryTimer);
+    card.retryTimer = setTimeout(() => {
+      if (!selected.has(id) || paused() || cards.get(id) !== card) return;
+      const quality = card.dataset.quality || 'compact';
+      stop(card); start(card, id, quality);
+    }, 1500 * card.retries);
+  });
+  picture.addEventListener('click', () => {
+    if (video.paused && video.hasAttribute('src')) video.play().catch(() => {});
+    else if (!video.hasAttribute('src') && selected.has(id) && !paused()) { card.retries = 0; start(card, id, card.dataset.quality || 'compact'); }
+  });
   return card;
 }
 
@@ -36,13 +54,14 @@ function start(card, id, quality) {
   const status = card.querySelector('.status');
   card.dataset.state = 'waiting'; status.textContent = 'Verbinde …'; overlay.textContent = 'Verbinde mit UniFi Protect …';
   card.dataset.quality = quality;
-  video.src = `/unifi-live/live?camera=${encodeURIComponent(id)}&quality=${quality}`;
+  setStream(video, `/unifi-live/live?camera=${encodeURIComponent(id)}&quality=${quality}`, {live: true});
   video.play().catch(() => { status.textContent = 'Starten'; overlay.textContent = 'Zum Starten auf das Bild tippen'; });
 }
 
 function stop(card) {
+  clearTimeout(card.retryTimer);
   const video = card.querySelector('video');
-  video.pause(); video.removeAttribute('src'); video.load();
+  clearStream(video);
   delete card.dataset.quality;
   card.dataset.state = 'waiting'; card.querySelector('.status').textContent = 'Pausiert';
 }

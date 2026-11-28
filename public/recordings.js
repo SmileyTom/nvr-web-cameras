@@ -3,6 +3,7 @@
 // All times are real Unix seconds. NVR clips start at the keyframe before the requested second;
 // /archive/api/clip tells where exactly.
 import {Timeline} from './timeline.js';
+import {setStream, clearStream} from './stream.js';
 
 const cfg = window.CAMERAS_CONFIG;
 const NVR_API = '/archive';
@@ -441,7 +442,7 @@ function streamUrl(item, from, end, id) {
 }
 function startStream() {
   const {id, from, end} = state.clip;
-  video.src = streamUrl(state.current, from, end, id);
+  setStream(video, streamUrl(state.current, from, end, id));
   video.defaultPlaybackRate = video.playbackRate = state.speed;
   video.play().catch(() => { if (video.paused && stage.dataset.state === 'loading') flash('Zum Starten auf ▶ tippen', 0); });
 }
@@ -480,7 +481,7 @@ function updateClock() {
 function stopVideo() {
   dropAllCompanions();
   state.syncHold = false;
-  video.pause(); video.removeAttribute('src'); video.load();
+  clearStream(video);
   if (state.current) stage.dataset.state = 'stopped';
 }
 
@@ -621,11 +622,26 @@ function toggleSync() {
 }
 syncButton.addEventListener('click', toggleSync);
 autoButton.addEventListener('click', () => { state.auto = !state.auto; savePrefs(); syncButtons(); });
-function toggleFullscreen() {
-  if (document.fullscreenElement) document.exitFullscreen();
-  else if (stage.requestFullscreen) stage.requestFullscreen().catch(() => {});
-  else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();   // iPhone: only the main picture
+// Full screen: the Fullscreen API where there is one (iPad only with the webkit prefix); the iPhone has none
+// for page elements, so there the picture is spread over the whole window instead (with all controls).
+function setWindowFill(on) {
+  stage.toggleAttribute('data-full', on);
+  document.documentElement.classList.toggle('stage-full', on);
 }
+function toggleFullscreen() {
+  if (document.fullscreenElement || document.webkitFullscreenElement) {
+    (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    return;
+  }
+  if (stage.hasAttribute('data-full')) { setWindowFill(false); return; }
+  const request = stage.requestFullscreen || stage.webkitRequestFullscreen;
+  if (!request) { setWindowFill(true); return; }
+  try {
+    const result = request.call(stage);
+    if (result?.catch) result.catch(() => setWindowFill(true));
+  } catch { setWindowFill(true); }
+}
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && stage.hasAttribute('data-full')) setWindowFill(false); });
 $('#clip-full').addEventListener('click', toggleFullscreen);
 
 // Controls fade out while a clip plays and nobody touches the picture.
@@ -655,7 +671,7 @@ function dropCompanion(ref) {
   const c = companions.get(ref);
   if (!c) return;
   companions.delete(ref);
-  c.video.pause(); c.video.removeAttribute('src'); c.video.load();
+  clearStream(c.video);
   c.tile.remove();
   layoutTiles();
 }
@@ -682,13 +698,13 @@ function startCompanion(ref, item, from, blocking) {
     if (companions.get(ref) !== c || !c.video.getAttribute('src')) return;
     if (c.retries < 2 && c.video.currentTime === 0) {
       c.retries++;
-      setTimeout(() => { if (companions.get(ref) === c) c.video.src = streamUrl(item, c.from, c.end, c.id); }, 1000 * c.retries);
+      setTimeout(() => { if (companions.get(ref) === c) setStream(c.video, streamUrl(item, c.from, c.end, c.id)); }, 1000 * c.retries);
       return;
     }
     failed.set(ref, item.id);
     dropCompanion(ref);
   });
-  c.video.src = streamUrl(item, c.from, c.end, c.id);
+  setStream(c.video, streamUrl(item, c.from, c.end, c.id));
   companions.set(ref, c);
   layoutTiles();
 }
@@ -847,7 +863,7 @@ function onMode() {
   if (document.documentElement.dataset.mode === 'archive') {
     // today keeps growing, so refresh it whenever the archive is opened
     loadDay(state.day || today(), {force: !state.day || state.day === today()});
-  } else stopVideo();
+  } else { stopVideo(); setWindowFill(false); }
 }
 document.addEventListener('camerasmodechange', onMode);
 document.addEventListener('visibilitychange', () => { if (document.hidden && !video.paused) video.pause(); });
