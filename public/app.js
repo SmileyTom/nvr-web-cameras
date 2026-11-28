@@ -19,6 +19,7 @@ const grid = document.querySelector('#grid');
 const buttons = [...document.querySelectorAll('[data-camera]')];
 const cameraNames = Object.fromEntries(CFG.cameras.map(c => [c.channel, c.name]));
 let codecSupported;
+const paused=()=>document.hidden||document.documentElement.dataset.mode==='archive';
 
 function hex(s) { return Uint8Array.from(s.match(/../g), x => parseInt(x, 16)); }
 function u32(n) { const b=new Uint8Array(4);new DataView(b.buffer).setUint32(0,n,true);return b; }
@@ -178,13 +179,15 @@ function render() {
   for(const [channel,session] of sessions)if(!selected.has(channel)){session.stop();session.card.remove();sessions.delete(channel);}
   for(const channel of [...selected].sort((a,b)=>a-b)){
     let session=sessions.get(channel);
-    if(!session){const card=cardFor(channel);grid.append(card);session=new CameraSession(channel,card);sessions.set(channel,session);if(!document.hidden)session.start().catch(e=>session.fail(e));else session.stop();}
-    else if(!document.hidden&&session.stopped){session=new CameraSession(channel,session.card);sessions.set(channel,session);session.start().catch(e=>session.fail(e));}
+    if(!session){const card=cardFor(channel);grid.append(card);session=new CameraSession(channel,card);sessions.set(channel,session);if(!paused())session.start().catch(e=>session.fail(e));else session.stop();}
+    else if(!paused()&&session.stopped){session=new CameraSession(channel,session.card);sessions.set(channel,session);session.start().catch(e=>session.fail(e));}
   }
   for(const channel of [...selected].sort((a,b)=>a-b))grid.append(sessions.get(channel).card);
   grid.dataset.count=grid.children.length;
 }
 buttons.forEach(b=>b.addEventListener('click',()=>{const n=Number(b.dataset.camera);selected.has(n)?selected.delete(n):selected.add(n);render();}));
-document.addEventListener('visibilitychange',()=>{if(document.hidden){for(const session of sessions.values())session.stop();}else render();});
+function pauseOrResume(){if(paused()){for(const session of sessions.values())session.stop();}else render();}
+document.addEventListener('visibilitychange',pauseOrResume);
+document.addEventListener('camerasmodechange',pauseOrResume);
 window.addEventListener('pagehide',()=>{for(const session of sessions.values())session.stop();});
-window.addEventListener('pageshow',()=>{if(!document.hidden)render();});
+window.addEventListener('pageshow',()=>{if(!paused())render();});

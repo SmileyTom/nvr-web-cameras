@@ -13,11 +13,20 @@ services:
     environment:
       NVR_HOST: 192.168.1.81
       # NVR_USER / NVR_PASSWORD if your NVR needs them (see archive/server.mjs)
+      # NVR_CHANNELS: 0,1,2,3           # channels shown in the archive
+      # NVR_TIMEZONE: Europe/Berlin      # time zone the NVR clock runs in
+    volumes:
+      - cameras-archive-cache:/cache      # preview images of recordings (THUMB_DAYS, default 30)
   cameras-unifi:                          # optional: UniFi Protect live streams
     build: ./cameras/unifi
     restart: unless-stopped
     environment:
       PROTECT_BASE_URL: https://192.168.1.1
       PROTECT_API_KEY: ${PROTECT_API_KEY}  # from a .env file, never commit it
+      HA_BASE_URL: http://homeassistant.example.lan:8123   # optional: UniFi archive via Home Assistant
+      HA_TOKEN: ${HA_TOKEN}                # long-lived access token, from the .env file
       # key=Protect camera id; the keys must match the "unifi" entries of public/config.js
       UNIFI_CAMERAS: haustuer=0123456789abcdef01234567
+
+volumes:
+  cameras-archive-cache:

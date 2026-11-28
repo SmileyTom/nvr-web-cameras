@@ -15,11 +15,10 @@
 .camera-card .status::before{display:none}
 .camera-card .status::after{content:"";width:8px;height:8px;flex:none;border-radius:50%;background:#ef625b;box-shadow:0 0 9px #ef625b88}
 .camera-card[data-state="live"] .status::after{background:#53d587;box-shadow:0 0 9px #53d587aa}
-.recordings{margin-top:8px;padding:10px 12px;border-radius:12px}
 .empty{min-height:min(45vh,400px)}
 .picture-wrap video{display:block;width:100%;height:100%;object-fit:contain}
 .camera-grid[data-count="5"],.camera-grid[data-count="6"]{grid-template-columns:repeat(3,minmax(0,1fr))}
 .camera-grid[data-count="7"],.camera-grid[data-count="8"]{grid-template-columns:repeat(4,minmax(0,1fr))}
 @media(max-width:1100px){.camera-grid[data-count="5"],.camera-grid[data-count="6"],.camera-grid[data-count="7"],.camera-grid[data-count="8"]{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:720px){.camera-grid[data-count="5"],.camera-grid[data-count="6"],.camera-grid[data-count="7"],.camera-grid[data-count="8"]{grid-template-columns:1fr}}
-@media(max-width:720px){.shell{padding:8px}.camera-switches button{min-height:42px;padding:4px 8px;font-size:12px}.camera-switches .toggle-all{width:42px;padding:0}.camera-card header{padding:5px 8px 7px}.camera-name{font-size:14px}.recordings{padding:9px}}
+@media(max-width:720px){.shell{padding:8px}.camera-switches button{min-height:42px;padding:4px 8px;font-size:12px}.camera-switches .toggle-all{width:42px;padding:0}.camera-card header{padding:5px 8px 7px}.camera-name{font-size:14px}}

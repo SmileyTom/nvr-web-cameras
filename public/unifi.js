@@ -1,9 +1,11 @@
 const cameras = Object.fromEntries((window.CAMERAS_CONFIG.unifi || []).map(c => [c.key, c.name]));
 const grid = document.querySelector('#grid');
 const buttons = [...document.querySelectorAll('[data-unifi]')];
-const selected = new Set();
+// Same default view for every visitor (CAMERAS_CONFIG.defaultUnifi); manual changes last until the page reloads.
+const selected = new Set((window.CAMERAS_CONFIG.defaultUnifi || []).filter(id => id in cameras));
 const cards = new Map();
 let renderTimer;
+const paused = () => document.hidden || document.documentElement.dataset.mode === 'archive';
 
 function updateCount() { grid.dataset.count = grid.children.length; }
 
@@ -54,7 +56,7 @@ function render() {
     let card = cards.get(id);
     if (selected.has(id)) {
       if (!card) { card = cardFor(id); cards.set(id, card); grid.append(card); }
-      if (!document.hidden && card.dataset.quality !== quality) {
+      if (!paused() && card.dataset.quality !== quality) {
         if (card.querySelector('video').hasAttribute('src')) stop(card);
         start(card, id, quality);
       }
@@ -78,9 +80,12 @@ new MutationObserver(records => {
 }).observe(document.querySelector('.camera-switches'), {
   subtree: true, attributes: true, attributeFilter: ['aria-pressed'],
 });
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) for (const card of cards.values()) stop(card);
+function pauseOrResume() {
+  if (paused()) for (const card of cards.values()) stop(card);
   else scheduleRender();
-});
+}
+document.addEventListener('visibilitychange', pauseOrResume);
+document.addEventListener('camerasmodechange', pauseOrResume);
 window.addEventListener('pagehide', () => { for (const card of cards.values()) stop(card); });
 window.addEventListener('pageshow', scheduleRender);
+scheduleRender();

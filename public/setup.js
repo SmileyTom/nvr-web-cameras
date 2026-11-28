@@ -23,10 +23,3 @@ for (const ref of order) {
   button.append(icon, name, led);
   nav.insertBefore(button, toggleAll);
 }
-const select = document.querySelector('#record-search-form select[name="camera"]');
-for (const cam of cfg.nvr?.cameras || []) {
-  const option = document.createElement('option');
-  option.value = String(cam.channel);
-  option.textContent = cam.archiveName || cam.name;
-  select.append(option);
-}
