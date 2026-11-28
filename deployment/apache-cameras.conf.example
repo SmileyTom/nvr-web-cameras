@@ -26,9 +26,7 @@ Listen 8443
         Header always set Content-Security-Policy "frame-ancestors 'self' https://homeassistant.example.lan:8123"
     </LocationMatch>
 
-    # Only expose the NVR's read-only recording search, not its full API.
-    ProxyPass        /record-search http://192.168.1.81/netsdk/R.SearchRecord
-    ProxyPassReverse /record-search http://192.168.1.81/netsdk/R.SearchRecord
+    # The NVR's HTTP API is not exposed: recording search runs inside cameras-archive (/archive/api/day).
     ProxyPass        /archive/ http://cameras-archive:3000/
     ProxyPassReverse /archive/ http://cameras-archive:3000/
     ProxyPass        /unifi-live/ http://cameras-unifi:3000/
