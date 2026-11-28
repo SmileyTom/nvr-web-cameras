@@ -248,6 +248,14 @@ async function thumb(url, response) {
   }
 }
 
+
+// ?download=<file name> turns a clip into a file download
+function downloadName(url) {
+  const name = (url.searchParams.get('download') || '').replace(/[\x00-\x1f\x7f"\\/:*?<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!name) return '';
+  const file = /\.mp4$/i.test(name) ? name : `${name}.mp4`;
+  return `attachment; filename="${file.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(file)}`;
+}
 // ---- archive video: Protect exports 4K AV1 with the index at the end, so it is downloaded
 // first (fast inside the LAN) and then converted to fragmented H.264 for the browser.
 async function play(url, response) {
@@ -258,6 +266,8 @@ async function play(url, response) {
     response.writeHead(400); response.end('Ungültiger Clip'); return;
   }
   while (archivePlaybacks.size >= MAX_ARCHIVE_PLAYBACKS) archivePlaybacks.values().next().value.cancel();
+  const disposition = downloadName(url);
+  if (disposition) response.setHeader('Content-Disposition', disposition);
   const label = `archiv ${key} ${end - start}s`;
   const startedAt = Date.now();
   const abort = new AbortController();

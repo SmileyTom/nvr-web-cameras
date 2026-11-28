@@ -18,4 +18,6 @@ window.CAMERAS_CONFIG = {
   ],
   order: ['nvr:0', 'unifi:haustuer', 'nvr:1'],
   defaultNvrChannels: [0],
+  // UniFi cameras switched on when the page opens
+  defaultUnifi: ['haustuer'],
 };

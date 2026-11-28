@@ -163,6 +163,14 @@ function replay(channel, start, end, type, {onFrame, onEnd, onError}) {
 const clipStarts = new Map();   // id -> {first, at}
 setInterval(() => { for (const [id, info] of clipStarts) if (Date.now() - info.at > 30 * 60_000) clipStarts.delete(id); }, 60_000).unref();
 
+
+// ?download=<file name> turns a clip into a file download
+function downloadName(url) {
+  const name = (url.searchParams.get('download') || '').replace(/[\x00-\x1f\x7f"\\/:*?<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!name) return '';
+  const file = /\.mp4$/i.test(name) ? name : `${name}.mp4`;
+  return `attachment; filename="${file.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(file)}`;
+}
 function streamClip(response, channel, start, end, type, id) {
   activePlaybacks++;
   abortThumb?.();
@@ -505,6 +513,8 @@ http.createServer(async (request, response) => {
     // Apache reports a client that went away only once data flows, so abandoned clips can still hold
     // a slot. The newest request wins.
     while (activePlaybacks >= MAX_PLAYBACKS && playbacks.size) playbacks.values().next().value.cancel();
+    const disposition = downloadName(url);
+    if (disposition) response.setHeader('Content-Disposition', disposition);
     streamClip(response, item.channel, item.start, item.end, item.type, id);
     return;
   }

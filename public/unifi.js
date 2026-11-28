@@ -1,7 +1,8 @@
 const cameras = Object.fromEntries((window.CAMERAS_CONFIG.unifi || []).map(c => [c.key, c.name]));
 const grid = document.querySelector('#grid');
 const buttons = [...document.querySelectorAll('[data-unifi]')];
-const selected = new Set();
+// Same default view for every visitor (CAMERAS_CONFIG.defaultUnifi); manual changes last until the page reloads.
+const selected = new Set((window.CAMERAS_CONFIG.defaultUnifi || []).filter(id => id in cameras));
 const cards = new Map();
 let renderTimer;
 const paused = () => document.hidden || document.documentElement.dataset.mode === 'archive';
@@ -87,3 +88,4 @@ document.addEventListener('visibilitychange', pauseOrResume);
 document.addEventListener('camerasmodechange', pauseOrResume);
 window.addEventListener('pagehide', () => { for (const card of cards.values()) stop(card); });
 window.addEventListener('pageshow', scheduleRender);
+scheduleRender();

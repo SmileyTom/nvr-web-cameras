@@ -39,6 +39,29 @@ html[data-mode="archive"] .archive{display:flex}
 .archive{flex-direction:column;gap:8px}
 .stage{position:relative;overflow:hidden;border-radius:12px;background:#000;aspect-ratio:16/9;width:100%;user-select:none;-webkit-user-select:none}
 .stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+.stage-videos{position:absolute;inset:0;display:grid;gap:2px;background:#000}
+.stage-videos[data-count="2"]{grid-template-columns:1fr 1fr}
+.stage-videos[data-count="3"],.stage-videos[data-count="4"]{grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr}
+.tile{position:relative;min-width:0;min-height:0;overflow:hidden}
+.tile video{transition:opacity .3s}
+.tile[data-wait] video{opacity:.25}
+.tile-label{display:none;position:absolute;z-index:1;left:8px;top:6px;padding:1px 7px;border-radius:6px;background:rgba(8,9,14,.55);color:#fff;font:600 12px system-ui,sans-serif;text-shadow:0 1px 2px #000;pointer-events:none}
+.stage-videos:not([data-count="1"]) .tile-label{display:block}
+.stage-videos[data-count="3"] .tile:first-child{grid-row:span 2}
+/* tall picture area (phones, narrow windows): stack instead of side by side */
+.stage{container-type:size}
+@container (aspect-ratio < 1.3){
+  .stage-videos[data-count="2"]{grid-template-columns:1fr;grid-template-rows:1fr 1fr}
+  .stage-videos[data-count="3"] .tile:first-child{grid-row:auto;grid-column:span 2}
+}
+.stage-videos:not([data-count="1"])~.stage-top{background:linear-gradient(to left,rgba(8,9,14,.68),transparent 45%)}
+.stage-videos:not([data-count="1"])~.stage-top strong{display:none}   /* each picture has its own label */
+#clip-sync[aria-pressed="false"]{opacity:.5}
+.speed-wrap{position:relative;display:inline-flex}
+.speed-menu{position:absolute;z-index:4;right:0;bottom:calc(100% + 6px);display:flex;flex-direction:column;min-width:84px;padding:4px;border:1px solid var(--line);border-radius:10px;background:rgba(21,19,35,.95);box-shadow:0 8px 24px #0008}
+.speed-menu[hidden]{display:none}
+.stage .speed-menu button{justify-content:end;height:34px;border-radius:7px;font-variant-numeric:tabular-nums}
+.stage .speed-menu button[aria-checked="true"]{background:#352842;color:#f0b45a}
 .stage-empty{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#a99fad;background:#13111b}
 .stage-empty .empty-symbol{font-size:40px}
 .stage-empty p{margin:6px 16px 0}
@@ -146,6 +169,7 @@ html[data-mode="archive"] .archive{display:flex}
   .archive[data-view="gallery"] .gallery{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));overflow:visible}
   .archive-items{overflow:visible}
   .clip{min-height:48px}
-  .stage button{min-width:44px;height:44px}
+  .stage button{min-width:40px;height:44px;padding:0 6px}
+  .stage-clock{display:none}   /* the time is shown at the top of the picture */
   #clip-auto{display:none}
 }

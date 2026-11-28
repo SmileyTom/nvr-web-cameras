@@ -5,6 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#151323">
   <title>Kameras</title>
+  <link rel="manifest" href="manifest.json" crossorigin="use-credentials">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Kameras">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="compact.css">
   <link rel="stylesheet" href="archive.css">
@@ -40,7 +46,9 @@
     <section id="archive" class="archive" aria-label="Archiv" data-view="timeline">
       <div class="archive-main">
       <div class="stage" id="stage" data-state="empty">
-        <video id="record-video" playsinline aria-label="Wiedergabe der Aufzeichnung"></video>
+        <div class="stage-videos" id="stage-videos" data-count="1">
+          <div class="tile"><video id="record-video" playsinline aria-label="Wiedergabe der Aufzeichnung"></video><span class="tile-label" id="main-label"></span></div>
+        </div>
         <div class="stage-empty" id="stage-empty"><div class="empty-symbol">▶</div><p>Wähle eine Aufzeichnung aus der Liste oder tippe in den Zeitstrahl.</p></div>
         <div class="stage-top"><span class="type-dot" id="stage-dot"></span><strong id="stage-title"></strong><span id="stage-time"></span></div>
         <p class="stage-status" id="stage-status" role="status" hidden></p>
@@ -52,7 +60,12 @@
             <button type="button" id="clip-next" aria-label="Spätere Aufzeichnung" title="Spätere Aufzeichnung (→)"><svg viewBox="0 0 24 24"><path d="M18 5v14M5 5l10 7-10 7z"/></svg></button>
             <span class="stage-clock" id="stage-clock">0:00</span>
             <span class="spacer"></span>
-            <button type="button" id="clip-speed" class="text-button" title="Geschwindigkeit">1×</button>
+            <button type="button" id="clip-sync" aria-pressed="false" aria-label="Alle gewählten Kameras gleichzeitig" title="Alle gewählten Kameras gleichzeitig (M)"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/></svg></button>
+            <button type="button" id="clip-download" aria-label="Aufnahme herunterladen" title="Aufnahme herunterladen (D)"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></button>
+            <span class="speed-wrap">
+              <button type="button" id="clip-speed" class="text-button" aria-haspopup="true" aria-expanded="false" title="Geschwindigkeit (&lt; langsamer, &gt; schneller)">1×</button>
+              <span class="speed-menu" id="speed-menu" role="menu" hidden></span>
+            </span>
             <button type="button" id="clip-auto" class="text-button" aria-pressed="true" title="Danach automatisch die nächste Aufzeichnung abspielen">Weiter ↻</button>
             <button type="button" id="clip-full" aria-label="Vollbild" title="Vollbild (F)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
           </div>
