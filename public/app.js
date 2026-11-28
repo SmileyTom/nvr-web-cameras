@@ -37,7 +37,11 @@ function nalTypes(bytes) {
     if(bytes[i]===0&&bytes[i+1]===0&&bytes[i+2]===0&&bytes[i+3]===1){found.push((bytes[i+4]>>1)&63);i+=4;}
   return found;
 }
+// Encryption (crypto.subtle) and the H.265 decoder only exist in a secure context. A page framed by a
+// Home Assistant that is opened over plain http is not one, even though this page itself uses https.
+const INSECURE='Livebild braucht eine sichere Verbindung. Home Assistant bitte über https öffnen (nicht http://…:8123), dann klappt es auch im Dashboard.';
 async function encryptName(value) {
+  if(!window.isSecureContext||!globalThis.crypto?.subtle)throw new Error(INSECURE);
   const raw=new TextEncoder().encode(value),padded=new Uint8Array(32);padded.set(raw);
   const key=await crypto.subtle.importKey('raw',KEY,{name:'AES-CBC'},false,['encrypt']);
   const result=new Uint8Array(32);
