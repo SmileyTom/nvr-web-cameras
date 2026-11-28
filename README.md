@@ -4,7 +4,7 @@ Schlanke Browser-App für die Live-Ansicht und Archivsuche von **SANNCE-/JUAN-ba
 
 - **Live-Ansicht** jeder NVR-Kamera direkt im Browser: KP2P über WebSocket, H.265-Decodierung mit WebCodecs
 - **UniFi-Protect-Livebilder** über einen kleinen Node-Dienst. Der API-Schlüssel und die RTSPS-Adressen bleiben auf dem Server.
-- **Archivsuche** im NVR nach Datum, Kamera und Aufzeichnungsart, mit Seitenwechsel. Clips werden serverseitig in browserfreundliches MP4 umgewandelt.
+- **Archiv** als eigene Ansicht (Umschalter Live/Archiv, die Live-Streams pausieren dort): ganzer Tag auf einen Blick, Tag vor/zurück, Filter nach Kamera und Art, großer Player mit ausblendenden Overlays, automatisch weiter zur nächsten Aufzeichnung, Geschwindigkeit 1×/2×/4×, Vollbild, Tastatur (Leertaste, ←/→, F). Clips werden serverseitig in browserfreundliches MP4 umgewandelt.
 - Kameras einzeln oder alle zusammen einschalten. Verbindungen starten erst beim Einschalten und schließen, wenn der Tab ausgeblendet wird.
 - Die UniFi-Qualität passt sich der Zahl der gleichzeitig geöffneten Kameras an.
 - Statusleuchte je Kamera: grün nur bei tatsächlich empfangenen Bildern
@@ -17,10 +17,11 @@ Schlanke Browser-App für die Live-Ansicht und Archivsuche von **SANNCE-/JUAN-ba
 ```
 public/            Browser-App (statisch, von Apache ausgeliefert)
   config.example.js  → kopieren nach config.js (Kameras, NVR-Adresse, Reihenfolge)
-  setup.js           baut Kamera-Schalter und Archiv-Auswahl aus der Config
+  setup.js           baut die Kamera-Schalter aus der Config
+  mode.js            Umschalter Live/Archiv (#live / #archiv)
   app.js             NVR-Live (KP2P/WebSocket, WebCodecs)
   unifi.js           UniFi-Protect-Live
-  recordings.js      Archivsuche und Wiedergabe
+  recordings.js      Archiv: Tagesliste, Filter und Wiedergabe (archive.css)
 archive/           Node-Dienst: holt Archivclips per KP2P und wandelt sie mit ffmpeg in MP4 um
 unifi/             Node-Dienst: Protect-API → RTSPS → ffmpeg → fragmentiertes MP4
 deployment/        Beispiele für Apache-vHost und Docker-Compose
