@@ -23,6 +23,8 @@ services:
     environment:
       PROTECT_BASE_URL: https://192.168.1.1
       PROTECT_API_KEY: ${PROTECT_API_KEY}  # from a .env file, never commit it
+      HA_BASE_URL: http://homeassistant.example.lan:8123   # optional: UniFi archive via Home Assistant
+      HA_TOKEN: ${HA_TOKEN}                # long-lived access token, from the .env file
       # key=Protect camera id; the keys must match the "unifi" entries of public/config.js
       UNIFI_CAMERAS: haustuer=0123456789abcdef01234567
 

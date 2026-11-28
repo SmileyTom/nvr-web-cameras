@@ -1,19 +1,34 @@
-// Archive: loads a whole day from the archive service once, filters it in the browser and plays
-// clips through /archive/play. Times shown are real recording times: the NVR starts every clip at
-// the keyframe before the requested second, /archive/api/clip tells where exactly.
+// Archive: loads one day from both sources once – the NVR (cameras-archive, /archive) and UniFi Protect
+// via Home Assistant (cameras-unifi, /unifi-live) – filters in the browser and plays clips.
+// All times are real Unix seconds. NVR clips start at the keyframe before the requested second;
+// /archive/api/clip tells where exactly.
 const cfg = window.CAMERAS_CONFIG;
-const API = '/archive';
-const MAX_CLIP_SECONDS = 900;               // limit of the archive service
+const NVR_API = '/archive';
+const UNIFI_API = '/unifi-live';
+const PART_SECONDS = {nvr: 900, unifi: 60};   // longer recordings play in parts
 const REFRESH_MS = 60_000;
 const SPEEDS = [1, 2, 4];
-const TYPES = [
-  {id: 2, name: 'Bewegung'},
-  {id: 4, name: 'Alarm'},
-  {id: 1, name: 'Dauer', long: 'Daueraufnahme'},
+// filter chips; an item matches when one of its kinds is switched on
+const KINDS = [
+  {id: 'motion', name: 'Bewegung'},
+  {id: 'person', name: 'Person'},
+  {id: 'vehicle', name: 'Fahrzeug'},
+  {id: 'animal', name: 'Tier'},
+  {id: 'alarm', name: 'Alarm', long: 'Alarm, Klingel, Geräusch'},
+  {id: 'continuous', name: 'Dauer', long: 'Daueraufnahme'},
 ];
-const TYPE_NAMES = {1: 'Daueraufnahme', 2: 'Bewegung', 4: 'Alarm', 8: 'Manuell'};
-const cameras = cfg.nvr?.cameras || [];
-const cameraByChannel = new Map(cameras.map(c => [c.channel, c]));
+const KIND_NAMES = {motion: 'Bewegung', person: 'Person', vehicle: 'Fahrzeug', animal: 'Tier', alarm: 'Alarm', continuous: 'Daueraufnahme'};
+const KIND_ORDER = ['person', 'vehicle', 'animal', 'alarm', 'motion', 'continuous'];   // the first one found colours the dot
+const NVR_KINDS = {1: 'continuous', 2: 'motion', 4: 'alarm', 8: 'alarm'};
+const UNIFI_KINDS = {person: 'person', face: 'person', vehicle: 'vehicle', licensePlate: 'vehicle', animal: 'animal',
+  package: 'alarm', ring: 'alarm', audio: 'alarm', motion: 'motion'};
+
+// cameras in the order of the live switches
+const allCameras = new Map();
+for (const cam of cfg.nvr?.cameras || []) allCameras.set(`nvr:${cam.channel}`, cam);
+for (const cam of cfg.unifi || []) allCameras.set(`unifi:${cam.key}`, cam);
+const cameraRefs = [...new Set([...(cfg.order || []), ...allCameras.keys()])].filter(ref => allCameras.has(ref));
+const hasUnifi = cameraRefs.some(ref => ref.startsWith('unifi:'));
 
 const $ = selector => document.querySelector(selector);
 const dayInput = $('#day');
@@ -31,9 +46,10 @@ const state = {
   filtered: [],
   current: null,
   loadedDay: '',
+  problems: [],
   serial: 0,
-  cameras: new Set(prefs.cameras ?? cameras.map(c => c.channel)),
-  types: new Set(prefs.types ?? [2, 4]),
+  cameras: new Set(prefs.cameraRefs ?? cameraRefs),
+  kinds: new Set(prefs.kinds ?? ['motion', 'person', 'vehicle', 'animal', 'alarm']),
   auto: prefs.auto ?? true,
   speed: SPEEDS.includes(prefs.speed) ? prefs.speed : 1,
   clip: null,           // {id, from, end, first (real start in s once known), fresh, retries}
@@ -44,12 +60,12 @@ let statusTimer;
 
 // ---------- helpers ----------
 function loadPrefs() {
-  try { return JSON.parse(localStorage.getItem('cameras.archive') || '{}'); } catch { return {}; }
+  try { return JSON.parse(localStorage.getItem('cameras.archive.v2') || '{}'); } catch { return {}; }
 }
 function savePrefs() {
   try {
-    localStorage.setItem('cameras.archive', JSON.stringify({
-      cameras: [...state.cameras], types: [...state.types], auto: state.auto, speed: state.speed,
+    localStorage.setItem('cameras.archive.v2', JSON.stringify({
+      cameraRefs: [...state.cameras], kinds: [...state.kinds], auto: state.auto, speed: state.speed,
     }));
   } catch { /* private mode – preferences are optional */ }
 }
@@ -72,10 +88,9 @@ function timeOf(seconds) {
 function dateOf(seconds) {
   return new Date(seconds * 1000).toLocaleDateString('de-DE', {weekday: 'short', day: '2-digit', month: '2-digit'});
 }
-function cameraName(channel) { return cameraByChannel.get(channel)?.name || `Kamera ${channel + 1}`; }
-function thumbUrl(item) {
-  return `${API}/thumb?${new URLSearchParams({channel: item.channel, start: item.start, end: item.end, type: item.type})}`;
-}
+function camera(item) { return allCameras.get(item.camera); }
+function cameraName(item) { return camera(item)?.name || item.camera; }
+function kindLabel(item) { return item.label || item.kinds.map(kind => KIND_NAMES[kind]).join(', '); }
 function flash(message, ms = 2500) {
   stageStatus.textContent = message; stageStatus.hidden = false;
   clearTimeout(statusTimer);
@@ -87,7 +102,7 @@ function chip(label, pressed, onClick, extra = {}) {
   const button = document.createElement('button');
   button.type = 'button'; button.className = 'chip';
   button.setAttribute('aria-pressed', String(pressed));
-  if (extra.type) button.dataset.type = extra.type;
+  if (extra.kind) button.dataset.kind = extra.kind;
   if (extra.icon) { const icon = document.createElement('span'); icon.className = 'chip-icon'; icon.textContent = extra.icon; button.append(icon); }
   if (extra.dot) { const dot = document.createElement('span'); dot.className = 'type-dot'; button.append(dot); }
   const text = document.createElement('span'); text.textContent = label; button.append(text);
@@ -101,18 +116,52 @@ function toggleIn(set, value) {
 }
 function buildChips() {
   const camerasBox = $('#archive-cameras');
-  for (const cam of cameras) {
-    camerasBox.append(chip(cam.name, state.cameras.has(cam.channel), () => toggleIn(state.cameras, cam.channel),
-      {icon: cam.icon, title: cam.archiveName || cam.name, isOn: () => state.cameras.has(cam.channel)}));
+  for (const ref of cameraRefs) {
+    const cam = allCameras.get(ref);
+    camerasBox.append(chip(cam.name, state.cameras.has(ref), () => toggleIn(state.cameras, ref),
+      {icon: cam.icon, title: cam.archiveName || cam.name, isOn: () => state.cameras.has(ref)}));
   }
-  const typesBox = $('#archive-types');
-  for (const type of TYPES) {
-    typesBox.append(chip(type.name, state.types.has(type.id), () => toggleIn(state.types, type.id),
-      {dot: true, type: type.id, title: type.long || type.name, isOn: () => state.types.has(type.id)}));
+  const kindsBox = $('#archive-types');
+  for (const kind of KINDS) {
+    if (!hasUnifi && ['person', 'vehicle', 'animal'].includes(kind.id)) continue;
+    kindsBox.append(chip(kind.name, state.kinds.has(kind.id), () => toggleIn(state.kinds, kind.id),
+      {dot: true, kind: kind.id, title: kind.long || kind.name, isOn: () => state.kinds.has(kind.id)}));
   }
 }
 
 // ---------- loading ----------
+function primaryKind(kinds) { return KIND_ORDER.find(kind => kinds.includes(kind)) || 'motion'; }
+
+async function fetchJson(url) {
+  const response = await fetch(url, {cache: 'no-store'});
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw Error(data.error || `HTTP ${response.status}`);
+  return data;
+}
+async function loadNvr(day) {
+  if (!cfg.nvr?.cameras?.length) return [];
+  const data = await fetchJson(`${NVR_API}/api/day?${new URLSearchParams({date: day})}`);
+  return data.items.map(item => {
+    const kinds = [NVR_KINDS[item.type] || 'motion'];
+    return {
+      ...item, source: 'nvr', id: `nvr-${item.channel}-${item.start}-${item.type}`, kinds, kind: kinds[0],
+      thumbUrl: item.thumb ? `${NVR_API}/thumb?${new URLSearchParams({channel: item.channel, start: item.start, end: item.end, type: item.type})}` : '',
+    };
+  });
+}
+async function loadUnifi(day) {
+  if (!hasUnifi) return [];
+  const data = await fetchJson(`${UNIFI_API}/api/day?${new URLSearchParams({date: day})}`);
+  return data.items.map(item => {
+    const kinds = [...new Set(item.kinds.map(kind => UNIFI_KINDS[kind] || 'motion'))];
+    return {
+      ...item, source: 'unifi', id: `unifi-${item.event}`, key: item.camera.slice(6), kinds, kind: primaryKind(kinds),
+      label: kinds.map(kind => KIND_NAMES[kind]).join(', '),
+      thumbUrl: `${UNIFI_API}/thumb?${new URLSearchParams({event: item.event})}`,
+    };
+  });
+}
+
 async function loadDay(day, {force = false, quiet = false} = {}) {
   state.day = day;
   dayInput.value = day;
@@ -120,23 +169,25 @@ async function loadDay(day, {force = false, quiet = false} = {}) {
   if (!force && state.loadedDay === day) return;
   const serial = ++state.serial;
   if (!quiet) { listStatus.textContent = 'Lade Aufzeichnungen …'; list.classList.add('loading'); }
-  try {
-    const response = await fetch(`${API}/api/day?${new URLSearchParams({date: day})}`, {cache: 'no-store'});
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw Error(data.error || `Archiv: HTTP ${response.status}`);
-    if (serial !== state.serial) return;
-    state.items = data.items.map(item => ({...item, id: `${item.channel}-${item.start}-${item.type}`}));
-    state.loadedDay = day;
-    if (state.current) state.current = state.items.find(item => item.id === state.current.id) || state.current;
-    applyFilter();
-  } catch (error) {
-    if (serial !== state.serial || quiet) return;
-    state.items = []; state.loadedDay = '';
+  const results = await Promise.allSettled([loadNvr(day), loadUnifi(day)]);
+  if (serial !== state.serial) return;
+  list.classList.remove('loading');
+  const [nvr, unifi] = results;
+  if (nvr.status === 'rejected' && unifi.status === 'rejected') {
+    if (quiet) return;
+    state.items = []; state.loadedDay = ''; state.problems = [];
     list.replaceChildren();
-    listStatus.textContent = error.message || 'Suche fehlgeschlagen';
-  } finally {
-    if (serial === state.serial) list.classList.remove('loading');
+    listStatus.textContent = `Archiv nicht erreichbar: ${nvr.reason?.message || ''}`;
+    return;
   }
+  state.problems = [
+    nvr.status === 'rejected' ? `NVR: ${nvr.reason?.message}` : '',
+    unifi.status === 'rejected' ? `UniFi: ${unifi.reason?.message}` : '',
+  ].filter(Boolean);
+  state.items = [...(nvr.value || []), ...(unifi.value || [])].sort((a, b) => b.start - a.start);
+  state.loadedDay = day;
+  if (state.current) state.current = state.items.find(item => item.id === state.current.id) || state.current;
+  applyFilter();
 }
 // Today keeps growing and preview images appear over time.
 setInterval(() => {
@@ -147,7 +198,7 @@ setInterval(() => {
 
 // ---------- list ----------
 function applyFilter() {
-  state.filtered = state.items.filter(item => state.cameras.has(item.channel) && state.types.has(item.type));
+  state.filtered = state.items.filter(item => state.cameras.has(item.camera) && item.kinds.some(kind => state.kinds.has(kind)));
   renderList();
 }
 
@@ -163,29 +214,30 @@ function renderList() {
       fragment.append(head);
     }
     const row = document.createElement('button');
-    row.type = 'button'; row.className = 'clip'; row.dataset.index = index; row.dataset.type = item.type;
+    row.type = 'button'; row.className = 'clip'; row.dataset.index = index; row.dataset.kind = item.kind;
     if (state.current?.id === item.id) row.setAttribute('aria-current', 'true');
     const thumb = document.createElement('span'); thumb.className = 'clip-thumb';
-    if (item.thumb) {
+    if (item.thumbUrl) {
       const image = document.createElement('img');
-      image.loading = 'lazy'; image.decoding = 'async'; image.alt = ''; image.src = thumbUrl(item);
+      image.loading = 'lazy'; image.decoding = 'async'; image.alt = ''; image.src = item.thumbUrl;
       image.addEventListener('error', () => image.remove());
       thumb.append(image);
     }
     const name = document.createElement('span'); name.className = 'clip-camera';
     const dot = document.createElement('span'); dot.className = 'type-dot';
-    name.append(dot, `${cameraByChannel.get(item.channel)?.icon ?? ''} ${cameraName(item.channel)}`.trim());
+    name.append(dot, `${camera(item)?.icon ?? ''} ${cameraName(item)}`.trim());
     const time = document.createElement('span'); time.className = 'clip-time'; time.textContent = timeOf(item.start);
     const length = document.createElement('span'); length.className = 'clip-length'; length.textContent = clock(item.end - item.start);
-    row.title = `${TYPE_NAMES[item.type] || 'Aufzeichnung'} · ${cameraByChannel.get(item.channel)?.archiveName || cameraName(item.channel)}`;
+    row.title = `${kindLabel(item)} · ${camera(item)?.archiveName || cameraName(item)}`;
     row.append(thumb, name, time, length);
     fragment.append(row);
   }
   list.replaceChildren(fragment);
   const count = state.filtered.length;
-  listStatus.textContent = !state.items.length ? 'Keine Aufzeichnungen an diesem Tag'
+  listStatus.textContent = (!state.items.length ? 'Keine Aufzeichnungen an diesem Tag'
     : count === state.items.length ? `${count} Aufzeichnungen`
-    : `${count} von ${state.items.length} Aufzeichnungen`;
+    : `${count} von ${state.items.length} Aufzeichnungen`)
+    + (state.problems.length ? ` · nicht erreichbar: ${state.problems.join('; ')}` : '');
   updateNavButtons();
 }
 
@@ -227,14 +279,16 @@ function play(item, from = item?.start, keepRange = false) {
   state.current = item;
   if (fresh) state.range = [item.start, item.end];
   from = Math.max(item.start, Math.min(Math.floor(from), item.end - 1));
-  const end = Math.min(item.end, from + MAX_CLIP_SECONDS);
-  state.clip = {id: clipId(), from, end, first: null, fresh, retries: 0};
+  const end = Math.min(item.end, from + PART_SECONDS[item.source]);
+  // UniFi clips start exactly where asked, NVR clips at the keyframe before (learned later)
+  state.clip = {id: clipId(), from, end, first: item.source === 'unifi' ? from : null, fresh, retries: 0};
   stage.dataset.state = 'loading';
-  stage.dataset.type = item.type;
-  $('#stage-title').textContent = cameraName(item.channel);
+  stage.dataset.kind = item.kind;
+  $('#stage-title').textContent = cameraName(item);
   $('#stage-buffer').style.width = '0%';
   flash('Lade Aufzeichnung …', 0);
-  video.poster = fresh && item.thumb ? thumbUrl(item) : '';
+  // UniFi preview images are crops of the detected object, so they only make sense in the list
+  video.poster = fresh && item.source === 'nvr' && item.thumbUrl ? item.thumbUrl : '';
   startStream();
   updateClock();
   markCurrent();
@@ -244,7 +298,9 @@ function play(item, from = item?.start, keepRange = false) {
 
 function startStream() {
   const {id, from, end} = state.clip, item = state.current;
-  video.src = `${API}/play?${new URLSearchParams({channel: item.channel, start: from, end, type: item.type, id})}`;
+  video.src = item.source === 'unifi'
+    ? `${UNIFI_API}/play?${new URLSearchParams({camera: item.key, start: from, end})}`
+    : `${NVR_API}/play?${new URLSearchParams({channel: item.channel, start: from, end, type: item.type, id})}`;
   video.defaultPlaybackRate = video.playbackRate = state.speed;
   video.play().catch(() => { if (video.paused && stage.dataset.state === 'loading') flash('Zum Starten auf ▶ tippen', 0); });
 }
@@ -253,7 +309,7 @@ async function learnClipStart() {
   const clip = state.clip;
   if (!clip || clip.first !== null) return;
   try {
-    const response = await fetch(`${API}/api/clip?id=${clip.id}`, {cache: 'no-store'});
+    const response = await fetch(`${NVR_API}/api/clip?id=${clip.id}`, {cache: 'no-store'});
     if (!response.ok) return;
     const {first} = await response.json();
     if (state.clip !== clip) return;
@@ -268,7 +324,7 @@ function updateClock() {
   const item = state.current;
   if (!item || !state.clip) return;
   const now = realNow();
-  $('#stage-time').textContent = `${dateOf(now)} · ${timeOf(now)} · ${TYPE_NAMES[item.type] || 'Aufzeichnung'}`;
+  $('#stage-time').textContent = `${dateOf(now)} · ${timeOf(now)} · ${kindLabel(item)}`;
   $('#stage-played').style.width = `${Math.max(0, Math.min(100, (now - state.range[0]) / rangeLength() * 100))}%`;
   $('#stage-clock').textContent = `${clock(now - state.range[0])} / ${clock(rangeLength())}`;
 }
@@ -290,7 +346,7 @@ video.addEventListener('pause', () => { if (stage.dataset.state === 'playing') s
 video.addEventListener('waiting', () => flash('Lade Videodaten …', 0));
 video.addEventListener('error', () => {
   if (!video.getAttribute('src')) return;
-  // the service allows two playbacks; the one just closed may not be released yet
+  // a replaced playback may not be released yet on the server: try again a few times
   if (state.clip && state.clip.retries < 3 && video.currentTime === 0) {
     const clip = state.clip;
     clip.retries++;
@@ -315,7 +371,7 @@ video.addEventListener('progress', () => {
 });
 video.addEventListener('click', () => { if (stage.hasAttribute('data-idle')) wake(); else togglePlay(); });
 
-// Jump anywhere: inside the loaded part directly, otherwise the NVR starts again near that second.
+// Jump anywhere: inside the loaded part directly, otherwise the clip starts again near that second.
 progress.addEventListener('click', event => {
   if (!state.current) return;
   const rect = progress.getBoundingClientRect();

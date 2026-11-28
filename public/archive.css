@@ -1,5 +1,5 @@
 /* Live/Archiv switch and archive view. Builds on style.css + compact.css. */
-:root{--type-1:#8193b8;--type-2:#f0b45a;--type-4:#ef625b;--type-8:#a582dd;--line:#443950;--panel:#211d2d;--muted:#bcb0be;--accent:#ad7485}
+:root{--kind-continuous:#8193b8;--kind-motion:#f0b45a;--kind-person:#5ab0f0;--kind-vehicle:#b48cf0;--kind-animal:#5cc98a;--kind-alarm:#ef625b;--line:#443950;--panel:#211d2d;--muted:#bcb0be;--accent:#ad7485}
 
 /* ---------- top bar ---------- */
 .topbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px}
@@ -28,11 +28,12 @@ html[data-mode="archive"] .archive{display:flex}
 .chip .chip-icon{font-size:14px;line-height:1}
 .chip[aria-pressed="false"] .chip-icon,.chip[aria-pressed="false"] .type-dot{opacity:.4}
 
-.type-dot{display:inline-block;width:9px;height:9px;flex:none;border-radius:50%;background:var(--type-2)}
-[data-type="1"] .type-dot,[data-type="1"]>.type-dot{background:var(--type-1)}
-[data-type="2"] .type-dot{background:var(--type-2)}
-[data-type="4"] .type-dot{background:var(--type-4)}
-[data-type="8"] .type-dot{background:var(--type-8)}
+.type-dot{display:inline-block;width:9px;height:9px;flex:none;border-radius:50%;background:var(--kind-motion)}
+[data-kind="continuous"] .type-dot{background:var(--kind-continuous)}
+[data-kind="person"] .type-dot{background:var(--kind-person)}
+[data-kind="vehicle"] .type-dot{background:var(--kind-vehicle)}
+[data-kind="animal"] .type-dot{background:var(--kind-animal)}
+[data-kind="alarm"] .type-dot{background:var(--kind-alarm)}
 
 /* ---------- archive layout ---------- */
 .archive{flex-direction:column;gap:8px}

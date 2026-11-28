@@ -1,15 +1,28 @@
+// UniFi Protect service:
+//   GET /live?camera=key&quality=…           live picture (Protect integration API → RTSPS → ffmpeg → MP4)
+//   GET /api/day?date=YYYY-MM-DD             archive events of one day (via Home Assistant), real Unix seconds
+//   GET /thumb?event=…                       preview image of an event (via Home Assistant)
+//   GET /play?camera=key&start=…&end=…       archive video, converted to H.264 MP4 (via Home Assistant)
 import http from 'node:http';
 import https from 'node:https';
+import fs from 'node:fs/promises';
+import {createWriteStream} from 'node:fs';
+import {pipeline} from 'node:stream/promises';
+import {Readable} from 'node:stream';
 import {spawn} from 'node:child_process';
 
 const protectBase = process.env.PROTECT_BASE_URL?.replace(/\/$/, '');
 const protectKey = process.env.PROTECT_API_KEY;
+const haBase = process.env.HA_BASE_URL?.replace(/\/$/, '');
+const haToken = process.env.HA_TOKEN;
 // UNIFI_CAMERAS="key=protectCameraId,key2=protectCameraId2" – keys are used by the web UI (config.js)
 const cameras = new Map((process.env.UNIFI_CAMERAS || '')
   .split(',').map(pair => pair.trim().split('=').map(v => v.trim())).filter(([k, v]) => k && v));
 if (!cameras.size) console.warn('UNIFI_CAMERAS is empty – no UniFi Protect camera can be streamed');
+if (!haBase || !haToken) console.warn('HA_BASE_URL/HA_TOKEN missing – no UniFi archive');
 let active = 0;
 
+// ================================================================ live
 function streamUrl(id) {
   return new Promise((resolve, reject) => {
     if (!protectBase || !protectKey) return reject(new Error('UniFi-Protect-Zugang fehlt'));
@@ -52,11 +65,9 @@ function codecOf(source) {
   });
 }
 
-http.createServer(async (request, response) => {
-  const url = new URL(request.url, 'http://localhost');
-  if (url.pathname === '/health') { response.writeHead(200, {'Content-Type': 'text/plain'}); response.end('ok'); return; }
+async function live(url, response) {
   const id = cameras.get(url.searchParams.get('camera'));
-  if (request.method !== 'GET' || url.pathname !== '/live' || !id) { response.writeHead(404); response.end(); return; }
+  if (!id) { response.writeHead(404); response.end(); return; }
   const quality = ['original', 'balanced', 'compact'].includes(url.searchParams.get('quality'))
     ? url.searchParams.get('quality') : 'original';
   if (active >= 4) { response.writeHead(429); response.end('Zu viele Streams'); return; }
@@ -97,4 +108,233 @@ http.createServer(async (request, response) => {
   ffmpeg.on('error', error => { console.error(`UniFi ffmpeg: ${error.message}`); if (!response.headersSent) response.writeHead(502); response.end(); finish(); });
   ffmpeg.on('close', code => { if (code && !done) console.error(`UniFi ffmpeg beendet mit ${code}`); if (!response.writableEnded) response.end(); finish(); });
   response.on('close', () => { if (!response.writableEnded) ffmpeg.kill('SIGTERM'); finish(); });
-}).listen(3000, '0.0.0.0', () => console.log('UniFi-Livedienst auf Port 3000'));
+}
+
+// ================================================================ archive via Home Assistant
+const MAX_ARCHIVE_SECONDS = 120;    // one part; the browser chains parts
+const MAX_ARCHIVE_PLAYBACKS = 2;
+const archivePlaybacks = new Set(); // oldest first; a new playback replaces the oldest
+
+// ---- Home Assistant WebSocket (one connection, reopened when needed)
+let haSocket = null;
+let haReady = null;
+let haSerial = 0;
+const haPending = new Map();
+
+function haConnect() {
+  if (haReady) return haReady;
+  haReady = new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${haBase.replace(/^http/, 'ws')}/api/websocket`);
+    const timer = setTimeout(() => { ws.close(); reject(new Error('Home Assistant antwortet nicht')); }, 10000);
+    ws.onmessage = event => {
+      const message = JSON.parse(event.data);
+      if (message.type === 'auth_required') ws.send(JSON.stringify({type: 'auth', access_token: haToken}));
+      else if (message.type === 'auth_ok') { clearTimeout(timer); haSocket = ws; resolve(ws); }
+      else if (message.type === 'auth_invalid') { clearTimeout(timer); reject(new Error('Home-Assistant-Token ungültig')); }
+      else if (message.id && haPending.has(message.id)) {
+        const {resolve: done, reject: failed, timer: callTimer} = haPending.get(message.id);
+        haPending.delete(message.id); clearTimeout(callTimer);
+        message.success ? done(message.result) : failed(new Error(message.error?.message || 'Home-Assistant-Fehler'));
+      }
+    };
+    ws.onclose = () => {
+      clearTimeout(timer); haSocket = null; haReady = null;
+      for (const {reject: failed, timer: callTimer} of haPending.values()) { clearTimeout(callTimer); failed(new Error('Verbindung zu Home Assistant getrennt')); }
+      haPending.clear();
+      reject(new Error('Verbindung zu Home Assistant getrennt'));
+    };
+    ws.onerror = () => {};
+  });
+  haReady.catch(() => { haReady = null; });
+  return haReady;
+}
+
+async function haCall(message) {
+  const ws = await haConnect();
+  return new Promise((resolve, reject) => {
+    const id = ++haSerial;
+    const timer = setTimeout(() => { haPending.delete(id); reject(new Error('Home-Assistant-Zeitüberschreitung')); }, 20000);
+    haPending.set(id, {resolve, reject, timer});
+    ws.send(JSON.stringify({id, ...message}));
+  });
+}
+
+function haFetch(path, signal) {
+  return fetch(`${haBase}${path}`, {headers: {Authorization: `Bearer ${haToken}`}, signal});
+}
+
+// ---- time: HA writes event times as wall clock in its own time zone
+let haZone = null;
+async function zone() {
+  if (!haZone) haZone = (await haCall({type: 'get_config'})).time_zone || 'UTC';
+  return haZone;
+}
+function wallToUnix(zoneName, year, month, day, hour, minute, second) {
+  const format = new Intl.DateTimeFormat('en-US', {
+    timeZone: zoneName, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  const offsetAt = seconds => {
+    const p = Object.fromEntries(format.formatToParts(new Date(seconds * 1000)).map(x => [x.type, Number(x.value)]));
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 1000 - seconds;
+  };
+  const wall = Date.UTC(year, month - 1, day, hour, minute, second) / 1000;
+  return wall - offsetAt(wall - offsetAt(wall));
+}
+
+// ---- events of one day
+let nvrId = null;
+async function protectNvr() {
+  if (!nvrId) {
+    const root = await haCall({type: 'media_source/browse_media', media_content_id: 'media-source://unifiprotect'});
+    const match = /^media-source:\/\/unifiprotect\/([^:]+)/.exec(root.media_content_id || '')
+      || /^media-source:\/\/unifiprotect\/([^:]+)/.exec(root.children?.[0]?.media_content_id || '');
+    if (!match) throw new Error('UniFi Protect ist in Home Assistant nicht eingerichtet');
+    nvrId = match[1];
+  }
+  return nvrId;
+}
+
+const KINDS = [
+  ['person', /person/i], ['vehicle', /vehicle/i], ['animal', /animal/i], ['face', /face/i],
+  ['licensePlate', /license/i], ['package', /package/i], ['audio', /audio/i], ['ring', /ring/i], ['motion', /motion/i],
+];
+// "11/28/26 18:54:20 1m 30s Object Detection - Face, Person"
+function parseEvent(child, zoneName) {
+  const id = /:event:(.+)$/.exec(child.media_content_id || '')?.[1];
+  const match = /^(\d{2})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2}):(\d{2}) ((?:\d+[hms] ?)*)(.*)$/.exec(child.title || '');
+  if (!id || !match) return null;
+  const [, month, day, year, hour, minute, second, length, label] = match;
+  const start = wallToUnix(zoneName, 2000 + Number(year), Number(month), Number(day), Number(hour), Number(minute), Number(second));
+  let seconds = 0;
+  for (const [, value, unit] of length.matchAll(/(\d+)([hms])/g)) seconds += Number(value) * {h: 3600, m: 60, s: 1}[unit];
+  const kinds = KINDS.filter(([, pattern]) => pattern.test(label)).map(([kind]) => kind);
+  return {event: id, start, end: start + Math.max(seconds, 1) + 1, kinds: kinds.length ? kinds : ['motion'], label: label.trim()};
+}
+
+const dayCache = new Map();   // date -> {at, promise}
+async function searchDay(date) {
+  const [year, month, day] = date.split('-').map(Number);
+  const [nvr, zoneName] = await Promise.all([protectNvr(), zone()]);
+  const lists = await Promise.all([...cameras].map(async ([key, cameraId]) => {
+    const folder = await haCall({type: 'media_source/browse_media', media_content_id: `media-source://unifiprotect/${nvr}:browse:${cameraId}:all:range:${year}:${month}:${day}`});
+    return (folder.children || []).map(child => parseEvent(child, zoneName)).filter(Boolean)
+      .map(item => ({...item, camera: `unifi:${key}`, key}));
+  }));
+  return lists.flat().sort((a, b) => b.start - a.start);
+}
+function day(date) {
+  const cached = dayCache.get(date);
+  const recent = Date.parse(`${date}T00:00:00Z`) >= Date.now() - 2 * 86400_000;
+  if (cached && Date.now() - cached.at < (recent ? 20_000 : 10 * 60_000)) return cached.promise;
+  const promise = searchDay(date);
+  dayCache.set(date, {at: Date.now(), promise});
+  promise.catch(() => dayCache.delete(date));
+  if (dayCache.size > 40) dayCache.delete(dayCache.keys().next().value);
+  return promise;
+}
+
+// ---- preview image
+async function thumb(url, response) {
+  const event = url.searchParams.get('event') || '';
+  if (!/^[\w-]{8,64}$/.test(event)) { response.writeHead(400); response.end(); return; }
+  try {
+    const upstream = await haFetch(`/api/unifiprotect/thumbnail/${await protectNvr()}/${event}`, AbortSignal.timeout(15000));
+    if (!upstream.ok) throw new Error(`HTTP ${upstream.status}`);
+    response.writeHead(200, {'Content-Type': upstream.headers.get('content-type') || 'image/jpeg', 'Cache-Control': 'max-age=31536000, immutable'});
+    response.end(Buffer.from(await upstream.arrayBuffer()));
+  } catch (error) {
+    console.error(`UniFi-Vorschau ${event}: ${error.message}`);
+    response.writeHead(404, {'Cache-Control': 'no-store'}); response.end();
+  }
+}
+
+// ---- archive video: Protect exports 4K AV1 with the index at the end, so it is downloaded
+// first (fast inside the LAN) and then converted to fragmented H.264 for the browser.
+async function play(url, response) {
+  const key = url.searchParams.get('camera');
+  const cameraId = cameras.get(key);
+  const start = Number(url.searchParams.get('start')), end = Number(url.searchParams.get('end'));
+  if (!cameraId || !Number.isInteger(start) || !Number.isInteger(end) || end <= start || end - start > MAX_ARCHIVE_SECONDS) {
+    response.writeHead(400); response.end('Ungültiger Clip'); return;
+  }
+  while (archivePlaybacks.size >= MAX_ARCHIVE_PLAYBACKS) archivePlaybacks.values().next().value.cancel();
+  const label = `archiv ${key} ${end - start}s`;
+  const startedAt = Date.now();
+  const abort = new AbortController();
+  const temp = `/tmp/archive-${process.pid}-${startedAt}-${Math.random().toString(36).slice(2, 8)}.mp4`;
+  let ffmpeg = null, done = false;
+  const entry = {cancel: () => stop('durch neuere Wiedergabe ersetzt')};
+  archivePlaybacks.add(entry);
+  function stop(reason) {
+    if (done) return;
+    done = true; archivePlaybacks.delete(entry);
+    abort.abort(); ffmpeg?.kill('SIGTERM');
+    fs.rm(temp, {force: true}).catch(() => {});
+    if (reason) {
+      console.log(`${label}: ${reason}`);
+      if (!response.headersSent) { response.writeHead(502, {'Content-Type': 'text/plain; charset=utf-8'}); response.end('Archiv-Wiedergabe fehlgeschlagen'); }
+      else response.destroy();
+    }
+  }
+  response.on('close', () => { if (!response.writableEnded) stop(); });
+  try {
+    const iso = seconds => new Date(seconds * 1000).toISOString().replace('.000Z', '+00:00');
+    const upstream = await haFetch(`/api/unifiprotect/video/${await protectNvr()}/${cameraId}/${iso(start)}/${iso(end)}`, abort.signal);
+    if (!upstream.ok) throw new Error(`Home Assistant HTTP ${upstream.status}`);
+    await pipeline(Readable.fromWeb(upstream.body), createWriteStream(temp), {signal: abort.signal});
+    if (done) return;
+    console.log(`${label}: geladen nach ${Date.now() - startedAt} ms`);
+    ffmpeg = spawn('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error', '-nostdin', '-i', temp,
+      '-an', '-vf', 'fps=15,scale=w=min(1280\\,iw):h=-2', '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
+      '-crf', '27', '-maxrate', '3M', '-bufsize', '6M', '-pix_fmt', 'yuv420p', '-g', '30',
+      '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1',
+    ], {stdio: ['ignore', 'pipe', 'pipe']});
+    ffmpeg.stdout.on('data', chunk => {
+      if (!response.headersSent) {
+        console.log(`${label}: erstes Bild nach ${Date.now() - startedAt} ms`);
+        response.writeHead(200, {'Content-Type': 'video/mp4', 'Cache-Control': 'no-store', 'Accept-Ranges': 'none'});
+      }
+      if (!response.write(chunk)) ffmpeg.stdout.pause();
+    });
+    response.on('drain', () => ffmpeg?.stdout.resume());
+    ffmpeg.stderr.on('data', chunk => console.error(`UniFi-Archiv ffmpeg: ${String(chunk).trim()}`));
+    ffmpeg.on('error', error => stop(error.message));
+    ffmpeg.on('close', code => {
+      if (done) return;
+      if (code) return stop(`ffmpeg beendet mit ${code}`);
+      if (!response.writableEnded) response.end();
+      console.log(`${label}: fertig nach ${Date.now() - startedAt} ms`);
+      stop();
+    });
+  } catch (error) {
+    if (!done) stop(error.message);
+  }
+}
+
+// ================================================================ HTTP
+function sendJson(response, status, value) {
+  response.writeHead(status, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'});
+  response.end(JSON.stringify(value));
+}
+
+http.createServer(async (request, response) => {
+  const url = new URL(request.url, 'http://localhost');
+  if (request.method !== 'GET') { response.writeHead(405); response.end(); return; }
+  if (url.pathname === '/health') { response.writeHead(200, {'Content-Type': 'text/plain'}); response.end('ok'); return; }
+  if (url.pathname === '/live') return live(url, response);
+  if ((url.pathname === '/api/day' || url.pathname === '/thumb' || url.pathname === '/play') && (!haBase || !haToken)) {
+    return sendJson(response, 503, {error: 'UniFi-Archiv nicht eingerichtet (HA_BASE_URL/HA_TOKEN)'});
+  }
+  if (url.pathname === '/api/day') {
+    const date = url.searchParams.get('date') || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendJson(response, 400, {error: 'Ungültiges Datum'});
+    try {
+      const items = await day(date);
+      return sendJson(response, 200, {date, items: items.map(({key, ...item}) => item)});
+    } catch (error) { return sendJson(response, 502, {error: `UniFi-Archiv: ${error.message}`}); }
+  }
+  if (url.pathname === '/thumb') return thumb(url, response);
+  if (url.pathname === '/play') return play(url, response);
+  response.writeHead(404); response.end();
+}).listen(3000, '0.0.0.0', () => console.log('UniFi-Dienst auf Port 3000'));

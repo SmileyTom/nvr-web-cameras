@@ -4,6 +4,7 @@ Schlanke Browser-App für die Live-Ansicht und Archivsuche von **SANNCE-/JUAN-ba
 
 - **Live-Ansicht** jeder NVR-Kamera direkt im Browser: KP2P über WebSocket, H.265-Decodierung mit WebCodecs
 - **UniFi-Protect-Livebilder** über einen kleinen Node-Dienst. Der API-Schlüssel und die RTSPS-Adressen bleiben auf dem Server.
+- **UniFi-Protect-Archiv** über Home Assistant (Integration „UniFi Protect“): Ereignisse mit Art (Person, Fahrzeug, Tier, Bewegung …) und Vorschaubild erscheinen in derselben Archivliste wie die NVR-Aufnahmen. Das Video (bei Protect 4K/AV1) wird serverseitig in H.264 umgewandelt.
 - **Archiv** als eigene Ansicht (Umschalter Live/Archiv, die Live-Streams pausieren dort): ganzer Tag auf einen Blick, Tag vor/zurück, Filter nach Kamera und Art, großer Player mit ausblendenden Overlays, automatisch weiter zur nächsten Aufzeichnung, Geschwindigkeit 1×/2×/4×, Vollbild, Tastatur (Leertaste, ←/→, F). Vorschaubilder je Aufzeichnung, Springen an jede Stelle, korrekte Uhrzeit trotz NVR-Zeitstempeln in Ortszeit. Suche und Wiedergabe laufen im Dienst `cameras-archive`, die Clips werden dort in browserfreundliches MP4 umgewandelt.
 - Kameras einzeln oder alle zusammen einschalten. Verbindungen starten erst beim Einschalten und schließen, wenn der Tab ausgeblendet wird.
 - Die UniFi-Qualität passt sich der Zahl der gleichzeitig geöffneten Kameras an.
@@ -23,7 +24,7 @@ public/            Browser-App (statisch, von Apache ausgeliefert)
   unifi.js           UniFi-Protect-Live
   recordings.js      Archiv: Tagesliste, Filter und Wiedergabe (archive.css)
 archive/           Node-Dienst: Tagessuche am NVR, Archivclips per KP2P → ffmpeg → MP4, Vorschaubilder
-unifi/             Node-Dienst: Protect-API → RTSPS → ffmpeg → fragmentiertes MP4
+unifi/             Node-Dienst: Live (Protect-API → RTSPS → ffmpeg → MP4) und Archiv (Home Assistant → ffmpeg → MP4)
 deployment/        Beispiele für Apache-vHost und Docker-Compose
 ```
 
@@ -42,7 +43,7 @@ Apache stellt die statischen Dateien bereit und leitet über Proxys weiter:
 3. `deployment/apache-cameras.conf.example` nach `deployment/apache-cameras.conf` kopieren. Hostname, Zertifikat, NVR-IP und gegebenenfalls die Home-Assistant-Adresse anpassen. Nötig sind die Apache-Module `ssl`, `proxy`, `proxy_http`, `proxy_wstunnel` und `headers`.
 4. Die Dienste aus `deployment/docker-compose.override.example.yml` in deine Compose-Datei übernehmen:
    - `cameras-archive` braucht `NVR_HOST` und optional `NVR_USER`/`NVR_PASSWORD`, `NVR_CHANNELS` (Standard `0,1,2,3`) und `NVR_TIMEZONE` (Standard `Europe/Berlin`). Vorschaubilder liegen im Volume unter `/cache` und werden nach `THUMB_DAYS` Tagen (Standard 30) gelöscht. Für Bewegungs- und Alarmaufnahmen von heute und gestern entstehen sie im Hintergrund (`THUMBS_BACKGROUND=0` schaltet das ab), eine Wiedergabe hat immer Vorrang.
-   - `cameras-unifi` braucht `PROTECT_BASE_URL`, `PROTECT_API_KEY` und `UNIFI_CAMERAS="schluessel=ProtectKameraId,..."`. Die Schlüssel müssen zu den `unifi`-Einträgen in `config.js` passen. Die Kamera-IDs liefert die Protect-Integrations-API unter `/proxy/protect/integration/v1/cameras`.
+   - `cameras-unifi` braucht `PROTECT_BASE_URL`, `PROTECT_API_KEY` und `UNIFI_CAMERAS="schluessel=ProtectKameraId,..."`. Die Schlüssel müssen zu den `unifi`-Einträgen in `config.js` passen. Die Kamera-IDs liefert die Protect-Integrations-API unter `/proxy/protect/integration/v1/cameras`. Für das UniFi-Archiv zusätzlich `HA_BASE_URL` und `HA_TOKEN` (langlebiges Zugriffstoken) eines Home Assistant mit eingerichteter UniFi-Protect-Integration.
 5. `docker compose up -d --build` ausführen und die Seite im LAN öffnen.
 
 Ohne UniFi Protect lässt du `cameras-unifi`, den Proxy `/unifi-live/` und die `unifi`-Einträge der Config einfach weg.
@@ -56,7 +57,7 @@ Der NVR-Live-Player erwartet H.265-Streams. Dafür braucht der Browser WebCodecs
 - Nur im **LAN** betreiben und den Port am Router **nicht** weiterleiten. Am besten bindest du ihn an die LAN-Adresse des Hosts.
 - `config.js` wird an den Browser ausgeliefert. Die NVR-Zugangsdaten darin sieht also jeder, der die Seite öffnen kann. Lege dafür am NVR möglichst einen eigenen Benutzer an, der nur ansehen darf.
 - Der Apache-Proxy gibt vom NVR nur den Live-Stream frei. Die HTTP-API des NVR ist nicht erreichbar, die Archivsuche läuft im Dienst `cameras-archive`.
-- Der UniFi-API-Schlüssel gehört in eine `.env`-Datei auf dem Server und nie ins Repository.
+- Der UniFi-API-Schlüssel und das Home-Assistant-Token gehören in eine `.env`-Datei auf dem Server und nie ins Repository. Beide bleiben im Dienst, der Browser sieht sie nicht.
 
 ## Lizenz
 
