@@ -1,0 +1,23 @@
+# Example: add the camera app to an existing Compose stack that already runs an Apache
+# container (here called "web"). Copy this repository to ./cameras next to your compose file.
+services:
+  web:
+    ports:
+      - "192.168.1.10:8443:8443"          # bind to the host's LAN address only
+    volumes:
+      - ./cameras/public:/var/www/cameras/public:ro
+      - ./cameras/deployment/apache-cameras.conf:/etc/apache2/sites-enabled/cameras-ssl.conf:ro
+  cameras-archive:                        # converts NVR archive clips to browser-friendly MP4
+    build: ./cameras/archive
+    restart: unless-stopped
+    environment:
+      NVR_HOST: 192.168.1.81
+      # NVR_USER / NVR_PASSWORD if your NVR needs them (see archive/server.mjs)
+  cameras-unifi:                          # optional: UniFi Protect live streams
+    build: ./cameras/unifi
+    restart: unless-stopped
+    environment:
+      PROTECT_BASE_URL: https://192.168.1.1
+      PROTECT_API_KEY: ${PROTECT_API_KEY}  # from a .env file, never commit it
+      # key=Protect camera id; the keys must match the "unifi" entries of public/config.js
+      UNIFI_CAMERAS: haustuer=0123456789abcdef01234567

@@ -1,0 +1,63 @@
+# NVR Web Cameras
+
+Schlanke Browser-App für die Live-Ansicht und Archivsuche von **SANNCE-/JUAN-basierten NVRs** (KP2P-Protokoll) und optional **UniFi-Protect**-Kameras – ohne Hersteller-App, ohne Plugin, ohne Cloud. Gedacht für den Betrieb im eigenen LAN hinter einem vorhandenen Apache.
+
+- **Live-Ansicht** jeder NVR-Kamera direkt im Browser: KP2P über WebSocket, H.265-Decodierung mit WebCodecs
+- **UniFi-Protect-Livebilder** über einen kleinen Node-Dienst. Der API-Schlüssel und die RTSPS-Adressen bleiben auf dem Server.
+- **Archivsuche** im NVR nach Datum, Kamera und Aufzeichnungsart, mit Seitenwechsel. Clips werden serverseitig in browserfreundliches MP4 umgewandelt.
+- Kameras einzeln oder alle zusammen einschalten. Verbindungen starten erst beim Einschalten und schließen, wenn der Tab ausgeblendet wird.
+- Die UniFi-Qualität passt sich der Zahl der gleichzeitig geöffneten Kameras an.
+- Statusleuchte je Kamera: grün nur bei tatsächlich empfangenen Bildern
+- Einbettbar in Home Assistant (Webseiten-Karte oder iFrame-Panel)
+
+> **Hinweis:** Dieses Projekt steht in keiner Verbindung zu SANNCE, JUAN, Ubiquiti oder anderen Herstellern. Alle Marken gehören ihren Inhabern. Das KP2P-Protokoll wurde zur Interoperabilität mit eigenen Geräten nachvollzogen. Der im Code enthaltene AES-Schlüssel ist eine feste Konstante der Hersteller-Firmware und kein Geheimnis dieser Installation. Nutze die App nur mit **deinen eigenen Geräten** und auf eigenes Risiko.
+
+## Aufbau
+
+```
+public/            Browser-App (statisch, von Apache ausgeliefert)
+  config.example.js  → kopieren nach config.js (Kameras, NVR-Adresse, Reihenfolge)
+  setup.js           baut Kamera-Schalter und Archiv-Auswahl aus der Config
+  app.js             NVR-Live (KP2P/WebSocket, WebCodecs)
+  unifi.js           UniFi-Protect-Live
+  recordings.js      Archivsuche und Wiedergabe
+archive/           Node-Dienst: holt Archivclips per KP2P und wandelt sie mit ffmpeg in MP4 um
+unifi/             Node-Dienst: Protect-API → RTSPS → ffmpeg → fragmentiertes MP4
+deployment/        Beispiele für Apache-vHost und Docker-Compose
+```
+
+Apache stellt die statischen Dateien bereit und leitet über Proxys weiter:
+
+| Pfad | Ziel |
+|---|---|
+| `/kp2p/` | WebSocket zum NVR, Port 10000 |
+| `/record-search` | nur `netsdk/R.SearchRecord` des NVR, nicht die komplette API |
+| `/archive/` | Dienst `cameras-archive` |
+| `/unifi-live/` | Dienst `cameras-unifi` |
+
+## Einrichtung
+
+1. Repository in den Ordner `cameras/` neben deiner `docker-compose.yml` klonen.
+2. `public/config.example.js` nach `public/config.js` kopieren. Darin NVR-Adresse, Zugang, Kanäle, Namen und Symbole eintragen, außerdem die UniFi-Kameras, die Reihenfolge der Schalter und die Vorauswahl.
+3. `deployment/apache-cameras.conf.example` nach `deployment/apache-cameras.conf` kopieren. Hostname, Zertifikat, NVR-IP und gegebenenfalls die Home-Assistant-Adresse anpassen. Nötig sind die Apache-Module `ssl`, `proxy`, `proxy_http`, `proxy_wstunnel` und `headers`.
+4. Die Dienste aus `deployment/docker-compose.override.example.yml` in deine Compose-Datei übernehmen:
+   - `cameras-archive` braucht `NVR_HOST` und optional `NVR_USER`/`NVR_PASSWORD`.
+   - `cameras-unifi` braucht `PROTECT_BASE_URL`, `PROTECT_API_KEY` und `UNIFI_CAMERAS="schluessel=ProtectKameraId,..."`. Die Schlüssel müssen zu den `unifi`-Einträgen in `config.js` passen. Die Kamera-IDs liefert die Protect-Integrations-API unter `/proxy/protect/integration/v1/cameras`.
+5. `docker compose up -d --build` ausführen und die Seite im LAN öffnen.
+
+Ohne UniFi Protect lässt du `cameras-unifi`, den Proxy `/unifi-live/` und die `unifi`-Einträge der Config einfach weg.
+
+## Browser
+
+Der NVR-Live-Player erwartet H.265-Streams. Dafür braucht der Browser WebCodecs mit HEVC-Unterstützung, also aktuelle Versionen von Safari, Chrome oder Edge mit Hardware-Decoder. Die Seite muss über HTTPS laufen (sicherer Kontext).
+
+## Sicherheit
+
+- Nur im **LAN** betreiben und den Port am Router **nicht** weiterleiten. Am besten bindest du ihn an die LAN-Adresse des Hosts.
+- `config.js` wird an den Browser ausgeliefert. Die NVR-Zugangsdaten darin sieht also jeder, der die Seite öffnen kann. Lege dafür am NVR möglichst einen eigenen Benutzer an, der nur ansehen darf.
+- Der Apache-Proxy gibt vom NVR nur den Live-Stream und die Aufzeichnungssuche frei.
+- Der UniFi-API-Schlüssel gehört in eine `.env`-Datei auf dem Server und nie ins Repository.
+
+## Lizenz
+
+MIT, siehe [LICENSE](LICENSE).

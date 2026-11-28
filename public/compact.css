@@ -1,0 +1,25 @@
+.shell{max-width:none;padding:clamp(10px,1.5vw,24px)}
+.camera-switches{gap:6px;margin-bottom:8px}
+.camera-switches button{min-height:38px;padding:0 11px;border-radius:10px;font-size:13px}
+.camera-switches .toggle-all{width:42px;padding:0;justify-content:center;opacity:.72}
+.camera-switches .toggle-all:hover,.camera-switches .toggle-all[aria-pressed="true"]{opacity:1}
+.camera-switches .toggle-all svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7}
+.camera-switches .toggle-all[aria-pressed="true"] svg{fill:currentColor}
+.camera-switches .camera-icon{display:inline-flex;align-items:center;justify-content:center;width:1.3em;flex:none;font-size:16px;line-height:1}
+.camera-switches .led{margin-left:auto}
+.camera-grid{gap:8px}
+.camera-card{position:relative;border-radius:13px}
+.camera-card header{position:absolute;z-index:2;inset:0 0 auto;justify-content:flex-end;pointer-events:none;gap:7px;padding:5px 10px 8px;background:linear-gradient(to left,rgba(8,9,14,.68),rgba(8,9,14,.38) 24%,transparent 55%);color:#fff}
+.camera-name{font:600 15px system-ui,sans-serif;letter-spacing:0;text-shadow:0 1px 3px #000}
+.camera-card .status{gap:6px;color:#fff;text-shadow:0 1px 3px #000}
+.camera-card .status::before{display:none}
+.camera-card .status::after{content:"";width:8px;height:8px;flex:none;border-radius:50%;background:#ef625b;box-shadow:0 0 9px #ef625b88}
+.camera-card[data-state="live"] .status::after{background:#53d587;box-shadow:0 0 9px #53d587aa}
+.recordings{margin-top:8px;padding:10px 12px;border-radius:12px}
+.empty{min-height:min(45vh,400px)}
+.picture-wrap video{display:block;width:100%;height:100%;object-fit:contain}
+.camera-grid[data-count="5"],.camera-grid[data-count="6"]{grid-template-columns:repeat(3,minmax(0,1fr))}
+.camera-grid[data-count="7"],.camera-grid[data-count="8"]{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:1100px){.camera-grid[data-count="5"],.camera-grid[data-count="6"],.camera-grid[data-count="7"],.camera-grid[data-count="8"]{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:720px){.camera-grid[data-count="5"],.camera-grid[data-count="6"],.camera-grid[data-count="7"],.camera-grid[data-count="8"]{grid-template-columns:1fr}}
+@media(max-width:720px){.shell{padding:8px}.camera-switches button{min-height:42px;padding:4px 8px;font-size:12px}.camera-switches .toggle-all{width:42px;padding:0}.camera-card header{padding:5px 8px 7px}.camera-name{font-size:14px}.recordings{padding:9px}}

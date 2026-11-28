@@ -1,0 +1,43 @@
+# HTTPS vhost for the camera app (Apache 2.4 with mod_ssl, mod_proxy, mod_proxy_http,
+# mod_proxy_wstunnel and mod_headers). Keep it LAN-only: never forward this port from the router.
+# Replace: cameras.example.lan, the certificate paths, 192.168.1.81 (NVR) and the Home Assistant origin.
+Listen 8443
+
+<VirtualHost *:8443>
+    ServerName cameras.example.lan
+    SSLEngine on
+    SSLCertificateFile    /etc/ssl/certs/cameras.example.lan.pem
+    SSLCertificateKeyFile /etc/ssl/private/cameras.example.lan.key
+
+    DocumentRoot /var/www/cameras/public
+    DirectoryIndex index.html
+
+    <Directory /var/www/cameras/public>
+        Options -Indexes -FollowSymLinks
+        AllowOverride None
+        Require all granted
+    </Directory>
+
+    Alias /cameras/ /var/www/cameras/public/
+
+    # Optional: allow embedding into Home Assistant (webpage card / panel iframe) only.
+    <LocationMatch "^/(?:cameras(?:/|$)|index\.html$|$)">
+        Header always unset X-Frame-Options
+        Header always set Content-Security-Policy "frame-ancestors 'self' https://homeassistant.example.lan:8123"
+    </LocationMatch>
+
+    # Only expose the NVR's read-only recording search, not its full API.
+    ProxyPass        /record-search http://192.168.1.81/netsdk/R.SearchRecord
+    ProxyPassReverse /record-search http://192.168.1.81/netsdk/R.SearchRecord
+    ProxyPass        /archive/ http://cameras-archive:3000/
+    ProxyPassReverse /archive/ http://cameras-archive:3000/
+    ProxyPass        /unifi-live/ http://cameras-unifi:3000/
+    ProxyPassReverse /unifi-live/ http://cameras-unifi:3000/
+    # KP2P live stream of the NVR (WebSocket)
+    ProxyPass        /kp2p/ ws://192.168.1.81:10000/
+    ProxyPassReverse /kp2p/ ws://192.168.1.81:10000/
+
+    <FilesMatch "\.(html|js|css)$">
+        Header set Cache-Control "no-cache"
+    </FilesMatch>
+</VirtualHost>

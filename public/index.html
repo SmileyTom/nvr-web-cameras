@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#151323">
+  <title>Kameras</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="compact.css">
+</head>
+<body>
+  <div class="stars" aria-hidden="true"></div>
+  <main class="shell">
+    <nav class="camera-switches" aria-label="Kameras auswählen">
+      <button id="toggle-all" class="toggle-all" type="button" aria-label="Alle Kameras einschalten" aria-pressed="false" title="Alle Kameras einschalten"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
+    </nav>
+    <section id="empty" class="empty"><div class="empty-symbol">◉</div><h2>Wähle eine Kamera</h2><p>Die Verbindung beginnt erst, wenn du oben eine Kamera einschaltest.</p></section>
+    <section id="grid" class="camera-grid" aria-live="polite"></section>
+    <details class="recordings" id="recordings">
+      <summary>Aufzeichnungen durchsuchen</summary>
+      <form id="record-search-form" class="record-search-form">
+        <label>Datum <input name="date" type="date" required></label>
+        <label>Kamera <select name="camera"><option value="all">Alle Kameras</option></select></label>
+        <label>Art <select name="type"><option value="all">Alle</option><option value="2">Bewegung</option><option value="4">Alarm</option><option value="1">Daueraufnahme</option></select></label>
+        <button type="submit">Suchen</button>
+      </form>
+      <p id="record-search-status" class="record-status" role="status"></p>
+      <div id="record-results" class="record-results"></div>
+      <div class="record-pages"><button id="record-prev" type="button" disabled>Zurück</button><span id="record-page"></span><button id="record-next" type="button" disabled>Weiter</button></div>
+      <section id="record-player" class="record-player" hidden>
+        <div class="record-player-header"><strong id="record-player-title">Aufzeichnung</strong><button id="record-stop" type="button">Schließen</button></div>
+        <div class="record-picture"><video id="record-video" controls playsinline aria-label="Wiedergabe der Aufzeichnung"></video><p id="record-player-status" role="status">Lade Aufzeichnung …</p></div>
+      </section>
+    </details>
+  </main>
+  <script src="config.js"></script>
+  <script type="module" src="setup.js"></script>
+  <script type="module" src="app.js"></script>
+  <script type="module" src="unifi.js"></script>
+  <script type="module" src="all.js"></script>
+  <script type="module" src="recordings.js"></script>
+</body>
+</html>

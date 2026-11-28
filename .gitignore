@@ -1,0 +1,10 @@
+# private, installation-specific files (see the *.example files)
+public/config.js
+deployment/apache-cameras.conf
+deployment/docker-compose.override.yml
+install-in-apachephpdocker.sh
+README.local.md
+*.bak*
+.env
+.DS_Store
+node_modules/
