@@ -489,8 +489,8 @@ export function startAnalysis(deps) {
       const wer = [box.art, box.voegel > 1 ? `${box.voegel} Vögel` : ''].filter(Boolean).join(', ');
       const zeile = box.belegt
         ? `${cam.icon} ${cam.name}: belegt ${clock(box.einflug)}–${box.ausflug ? clock(box.ausflug) : 'jetzt'}${wer ? ` (${wer})` : ''}`
-          + `${box.einflug_bestaetigt ? ', Einflug gesehen' : ''} · ${box.bewegungen} Bewegungen${lang.length ? ` · ⚠️ ${lang.length}× lang` : ''}`
-        : `${cam.icon} ${cam.name}: ${box.status}${box.bewegungen ? ` (${box.bewegungen} Bewegungen)` : ''}${lang.length ? ` · ⚠️ ${lang.length}× lang` : ''}`;
+          + `${box.einflug_bestaetigt ? ', Einflug gesehen' : ''} · ${box.bewegungen} ${box.bewegungen === 1 ? "Bewegung" : "Bewegungen"}${lang.length ? ` · ⚠️ ${lang.length}× lang` : ''}`
+        : `${cam.icon} ${cam.name}: ${box.status}${box.bewegungen ? ` (${box.bewegungen} ${box.bewegungen === 1 ? "Bewegung" : "Bewegungen"})` : ''}${lang.length ? ` · ⚠️ ${lang.length}× lang` : ''}`;
       result.kameras[cam.key] = {name: cam.name, icon: cam.icon, typ: 'vogelhaus', zeile, ...box, auffaellig: lang};
     }
     for (const cam of cams.filter(c => c.kind !== 'nestbox')) {
