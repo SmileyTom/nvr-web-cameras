@@ -3,8 +3,10 @@ import {setStream, clearStream} from './stream.js';
 const cameras = Object.fromEntries((window.CAMERAS_CONFIG.unifi || []).map(c => [c.key, c.name]));
 const grid = document.querySelector('#grid');
 const buttons = [...document.querySelectorAll('[data-unifi]')];
-// Same default view for every visitor (CAMERAS_CONFIG.defaultUnifi); manual changes last until the page reloads.
-const selected = new Set((window.CAMERAS_CONFIG.defaultUnifi || []).filter(id => id in cameras));
+// Same default view for every visitor (CAMERAS_CONFIG.defaultUnifi, 'all' or left out: every camera);
+// manual changes last until the page reloads.
+const defaultUnifi = window.CAMERAS_CONFIG.defaultUnifi;
+const selected = new Set((Array.isArray(defaultUnifi) ? defaultUnifi : Object.keys(cameras)).filter(id => id in cameras));
 const cards = new Map();
 let renderTimer;
 const paused = () => document.hidden || document.documentElement.dataset.mode === 'archive';
@@ -41,9 +43,10 @@ function cardFor(id) {
       stop(card); start(card, id, quality);
     }, 1500 * card.retries);
   });
-  picture.addEventListener('click', () => {
-    if (video.paused && video.hasAttribute('src')) video.play().catch(() => {});
-    else if (!video.hasAttribute('src') && selected.has(id) && !paused()) { card.retries = 0; start(card, id, card.dataset.quality || 'compact'); }
+  picture.addEventListener('click', event => {
+    // a tap that only (re)starts this stream does not also switch to this camera alone (all.js)
+    if (video.paused && video.hasAttribute('src')) { event.stopPropagation(); video.play().catch(() => {}); }
+    else if (!video.hasAttribute('src') && selected.has(id) && !paused()) { event.stopPropagation(); card.retries = 0; start(card, id, card.dataset.quality || 'compact'); }
   });
   return card;
 }

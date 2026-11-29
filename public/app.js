@@ -12,8 +12,9 @@ const OPEN_PREFIX = hex('d9ffcc028c38eed2d199ac6026947fae');
 const OPEN_REPLY = hex('96d5390d12fcbe8f4790d932ccd849f3');
 const TRANSPORT = hex('cefaeffe');
 const IOT_MAGIC = hex('abbccdde');
-// Same default view for every visitor; manual changes last until the page reloads.
-const selected = new Set(window.CAMERAS_CONFIG.defaultNvrChannels || []);
+// Same default view for every visitor ('all' or left out: every camera); manual changes last until the page reloads.
+const defaultChannels = window.CAMERAS_CONFIG.defaultNvrChannels;
+const selected = new Set(Array.isArray(defaultChannels) ? defaultChannels : CFG.cameras.map(c => c.channel));
 const sessions = new Map();
 const grid = document.querySelector('#grid');
 const buttons = [...document.querySelectorAll('[data-camera]')];
