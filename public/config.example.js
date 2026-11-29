@@ -17,9 +17,9 @@ window.CAMERAS_CONFIG = {
     { key: 'haustuer', name: 'Haustür', icon: '🚪' },
   ],
   order: ['nvr:0', 'unifi:haustuer', 'nvr:1'],
-  defaultNvrChannels: [0],
-  // UniFi cameras switched on when the page opens
-  defaultUnifi: ['haustuer'],
-  // view when the address has no #live / #archiv: 'archive' (default) or 'live'
-  startMode: 'archive',
+  defaultNvrChannels: 'all',
+  // UniFi cameras switched on when the page opens ('all' or a list of keys)
+  defaultUnifi: 'all',
+  // view when the address has no #live / #archiv: 'live' (default) or 'archive'
+  startMode: 'live',
 };

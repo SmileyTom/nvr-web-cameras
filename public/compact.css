@@ -16,6 +16,7 @@
 .camera-card .status::after{content:"";width:8px;height:8px;flex:none;border-radius:50%;background:#ef625b;box-shadow:0 0 9px #ef625b88}
 .camera-card[data-state="live"] .status::after{background:#53d587;box-shadow:0 0 9px #53d587aa}
 .empty{min-height:min(45vh,400px)}
+.camera-card .picture-wrap{cursor:pointer}
 .picture-wrap video{display:block;width:100%;height:100%;object-fit:contain}
 .camera-grid[data-count="5"],.camera-grid[data-count="6"]{grid-template-columns:repeat(3,minmax(0,1fr))}
 .camera-grid[data-count="7"],.camera-grid[data-count="8"]{grid-template-columns:repeat(4,minmax(0,1fr))}
