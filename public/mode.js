@@ -1,9 +1,15 @@
 // Switches between live view and archive. The mode lives in the URL hash (#live / #archiv)
 // and in <html data-mode>. Live streams pause while the archive is shown.
+// Without a hash the page opens in CAMERAS_CONFIG.startMode ('archive' unless set to 'live').
 const root = document.documentElement;
 const tabs = [...document.querySelectorAll('[data-mode-tab]')];
 
-function modeFromHash() { return location.hash.startsWith('#archiv') ? 'archive' : 'live'; }
+const startMode = window.CAMERAS_CONFIG?.startMode === 'live' ? 'live' : 'archive';
+function modeFromHash() {
+  if (location.hash.startsWith('#archiv')) return 'archive';
+  if (location.hash.startsWith('#live')) return 'live';
+  return startMode;
+}
 
 function apply(mode) {
   if (root.dataset.mode === mode) return;
