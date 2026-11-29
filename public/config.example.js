@@ -20,4 +20,6 @@ window.CAMERAS_CONFIG = {
   defaultNvrChannels: [0],
   // UniFi cameras switched on when the page opens
   defaultUnifi: ['haustuer'],
+  // view when the address has no #live / #archiv: 'archive' (default) or 'live'
+  startMode: 'archive',
 };
