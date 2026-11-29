@@ -15,6 +15,8 @@ import {spawn} from 'node:child_process';
 const CONFIG_FILE = process.env.ANALYSIS_CONFIG || '/app/analysis.json';
 const haBase = process.env.HA_BASE_URL?.replace(/\/$/, '');
 const haToken = process.env.HA_TOKEN;
+const MQTT_BASE = process.env.MQTT_BASE_TOPIC || 'nvr/nachtanalyse';
+const MQTT_DISCOVERY = process.env.MQTT_DISCOVERY_PREFIX || 'homeassistant';
 const openaiKey = process.env.OPENAI_API_KEY;
 const openaiModel = process.env.OPENAI_MODEL || 'gpt-4o-mini';
 const publicBase = (process.env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
@@ -506,12 +508,23 @@ export function startAnalysis(deps) {
     return {st, night, result};
   }
 
+  // Übergabe per MQTT (Dienst mqtt.publish): braucht keinen Admin-Token und keine YAML-Konfiguration in HA.
+  // Der Sensor entsteht per MQTT-Discovery; Zustand und Attribute bleiben als retained Messages erhalten.
+  let discoverySent = false;
   async function pushToHa(result) {
     const kurz = Object.values(result.kameras).map(k => k.zeile.replace(/^\S+\s/, '')).join(' | ');
-    await ha.post('/api/states/sensor.nvr_nachtanalyse', {
-      state: kurz.slice(0, 250) || 'keine Daten',
-      attributes: {...result, friendly_name: 'NVR Nachtanalyse', icon: 'mdi:cctv'},
-    });
+    const publish = (topic, payload) => ha.call('mqtt', 'publish',
+      {topic, payload: typeof payload === 'string' ? payload : JSON.stringify(payload), retain: true});
+    if (!discoverySent) {
+      await publish(`${MQTT_DISCOVERY}/sensor/nvr_nachtanalyse/config`, {
+        name: 'NVR Nachtanalyse', unique_id: 'nvr_nachtanalyse', default_entity_id: 'sensor.nvr_nachtanalyse',
+        icon: 'mdi:cctv', state_topic: `${MQTT_BASE}/state`, json_attributes_topic: `${MQTT_BASE}/attributes`,
+      });
+      discoverySent = true;
+      await sleep(1500);
+    }
+    await publish(`${MQTT_BASE}/attributes`, result);
+    await publish(`${MQTT_BASE}/state`, kurz.slice(0, 250) || 'keine Daten');
   }
 
   async function commit(st, cfg) {   // Langzeitwerte und Kalendereintrag, einmal je Nacht
