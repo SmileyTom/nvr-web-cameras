@@ -1,0 +1,52 @@
+{
+  "_hinweis": "Kopieren nach analysis.json. Schlüssel = NVR-Kanal. mask: Polygone (Anteile 0..1) werden vor der KI geschwärzt, keep: Rechtecke [x0,y0,x1,y1], die trotzdem sichtbar bleiben. kind: outdoor | nestbox. helper: Name der HA-Helfer input_boolean.nvr_ki_<helper>. key: Schlüssel in sensor.nvr_nachtanalyse und Präfix der HA-Helfer <key>_daten_*.",
+  "calendar": "calendar.vogelhaeuser",
+  "cameras": {
+    "0": {
+      "key": "einfahrt",
+      "name": "Einfahrt",
+      "icon": "🚗",
+      "kind": "outdoor",
+      "helper": "einfahrt",
+      "context": "Kurze Beschreibung, was auf dem Bild Grundstück ist und was nicht.",
+      "mask": [
+        [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            0.3
+          ],
+          [
+            0,
+            0.3
+          ]
+        ]
+      ],
+      "keep": []
+    },
+    "1": {
+      "key": "vogelhaus_1",
+      "name": "Vogelhaus 1",
+      "icon": "🐦",
+      "kind": "nestbox",
+      "helper": "vogelhaus_1",
+      "context": "Innenkamera eines Nistkastens.",
+      "exterior": {
+        "channel": 0,
+        "rect": [
+          0.4,
+          0,
+          0.6,
+          0.2
+        ]
+      }
+    }
+  }
+}
