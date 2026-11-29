@@ -178,3 +178,6 @@ html.stage-full,html.stage-full body{overflow:hidden}
   .stage-clock{display:none}   /* the time is shown at the top of the picture */
   #clip-auto{display:none}
 }
+
+/* ?tablet: the walltablet's archive layer (see mode.js) */
+[data-tablet] .mode-switch,[data-tablet] #clip-sync,[data-tablet] #clip-download{display:none}
