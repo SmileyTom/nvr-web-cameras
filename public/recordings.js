@@ -69,7 +69,7 @@ const state = {
   auto: prefs.auto ?? true,
   speed: SPEEDS.includes(prefs.speed) ? prefs.speed : 1,
   view: prefs.view === 'gallery' ? 'gallery' : 'timeline',
-  sync: prefs.sync === true,   // all selected cameras at once
+  sync: prefs.sync === true && !('tablet' in document.documentElement.dataset),   // all selected cameras at once
   syncHold: false,      // the shared clock waits for a camera
   group: {clock: null, last: 0},   // shared clock (real seconds) while several cameras play
   bars: [],             // what the timeline shows

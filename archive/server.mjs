@@ -3,6 +3,7 @@
 //   GET /play?channel&start&end&type[&id]   clip as fragmented H.264 MP4
 //   GET /api/clip?id=…             real start (ms) of a clip started with that id
 //   GET /thumb?channel&start&end&type      cached preview image (JPEG)
+//   GET /snapshot?channel=N                current still image of the live substream (JPEG)
 //   GET /api/analysis?date=YYYY-MM-DD      KI-Nachtanalyse der Nacht, die an diesem Morgen endet (analysis.mjs)
 import http from 'node:http';
 import {spawn} from 'node:child_process';
@@ -160,6 +161,144 @@ function replay(channel, start, end, type, {onFrame, onEnd, onError}) {
   ws.onerror = () => fail(new Error('NVR-WebSocket-Fehler'));
   ws.onclose = () => { serial = serial.then(() => { if (!stopped) { flush(); stop(); onEnd(); } }); };
   return stop;
+}
+
+// ---------------------------------------------------------------- live still images
+// GET /snapshot?channel=N: a JPEG of the live substream (e.g. for the walltablet). The first request opens a
+// live session; while images keep being asked for, the substream is decoded and the newest picture (about one
+// per second) is kept. Decoding every frame, not just keyframes, matters: some cameras send a keyframe only
+// every ~8 s. 30 s without a request closes the session.
+const SNAPSHOT_IDLE_MS = 30_000;
+const snapshotSessions = new Map();   // channel -> session
+
+function liveFrames(channel, onFrame, onError) {
+  const sid = 1 + Math.floor(Math.random() * 10000);
+  let stage = 'arq', ticket = 0, stopped = false, serial = Promise.resolve(), partial = null;
+  const ws = new WebSocket(`ws://${host}:10000/`); ws.binaryType = 'arraybuffer';
+  const ping = setInterval(() => { if (stage === 'stream') send(17, new Uint8Array(96)); }, 10000);
+  function api(cmd, payload) { return concat(u32(0x4b503250), u32(1), u32(++ticket), u32(cmd), u32(0), u32(payload.length), payload); }
+  function send(cmd, payload) {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const packet = concat(IOT_MAGIC, u32(cmd), u32(1), u32(0), u32(sid), u32(0), u32(0), u32(payload.length), payload);
+    ws.send(concat(TRANSPORT, u32(packet.length))); ws.send(packet);
+  }
+  function stop() {
+    if (stopped) return;
+    stopped = true; clearInterval(ping);
+    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close();
+  }
+  function fail(error) { if (stopped) return; stop(); onError(error); }
+  function frame(bytes) {   // bytes start with the 56 byte FRAM header
+    if (bytes.length < 56 || num(bytes, 0) !== 0x4652414d) return;
+    const type = num(bytes, 24);
+    if (type !== 1 && type !== 2) return;
+    const data = bytes.slice(56, 56 + num(bytes, 12));
+    const key = type === 1 && [32, 33, 34].every(t => nalTypes(data).has(t));
+    onFrame(data, key);
+  }
+  async function handle(raw) {
+    if (stopped) return;
+    const bytes = new Uint8Array(raw);
+    if (stage === 'arq' && equal(bytes, OPEN_REPLY)) { stage = 'link'; send(20, concat(u32(sid), u32(0))); return; }
+    if (bytes.length < 32 || !equal(bytes.slice(0, 4), IOT_MAGIC)) return;
+    const cmd = num(bytes, 4), error = new DataView(bytes.buffer).getInt32(24, true);
+    const payload = bytes.slice(32, 32 + num(bytes, 28));
+    if (cmd === 21 && stage === 'link') {
+      if (error) throw new Error(`NVR-Verbindung ${error}`);
+      stage = 'auth'; send(19, api(10, concat(await encryptName(nvrUser), await encryptName(nvrPassword)))); return;
+    }
+    if (cmd !== 19 && cmd !== 43 || payload.length < 4) return;
+    const magic = num(payload, 0);
+    // frames larger than one 64 KB packet continue in packets without a header
+    if (partial) {
+      if (magic !== 0x4652414e && magic !== 0x4652414d && magic !== 0x4b503250) {
+        partial.parts.push(payload); partial.size += payload.length;
+        if (partial.size >= partial.need) { const whole = concat(...partial.parts); partial = null; frame(whole.slice(40)); }
+        return;
+      }
+      partial = null;
+    }
+    if (magic === 0x4b503250) {
+      if (payload.length < 24) return;
+      const result = new DataView(payload.buffer, payload.byteOffset).getInt32(16, true);
+      if (result) throw new Error(`NVR-Antwort ${result}`);
+      if (num(payload, 12) === 11 && stage === 'auth') { stage = 'opening'; send(19, api(30, concat(u32(channel), u32(1), u32(2)))); }
+      else if (num(payload, 12) === 31 && stage === 'opening') stage = 'stream';
+      return;
+    }
+    if (magic === 0x4652414e && payload.length >= 96 && num(payload, 40) === 0x4652414d) {
+      const need = 40 + 56 + num(payload, 52) + 8;
+      if (payload.length < need && need < 4_000_000) { partial = {parts: [payload], size: payload.length, need}; return; }
+      frame(payload.slice(40));
+    } else if (magic === 0x4652414d) frame(payload);
+  }
+  ws.onopen = () => ws.send(concat(OPEN_PREFIX, u32(sid)));
+  ws.onmessage = event => { serial = serial.then(() => handle(event.data)).catch(fail); };
+  ws.onerror = () => fail(new Error('NVR-WebSocket-Fehler'));
+  ws.onclose = () => { if (!stopped) fail(new Error('NVR-Verbindung geschlossen')); };
+  return stop;
+}
+
+function snapshotSession(channel) {
+  let session = snapshotSessions.get(channel);
+  if (session) return session;
+  session = {jpeg: null, waiters: [], idle: null, ffmpeg: null, synced: false};
+  const close = error => {
+    if (snapshotSessions.get(channel) !== session) return;
+    snapshotSessions.delete(channel); clearTimeout(session.idle); session.stop();
+    session.ffmpeg?.kill('SIGKILL');
+    for (const waiter of session.waiters.splice(0)) waiter.reject(error || new Error('Sitzung beendet'));
+  };
+  const startDecoder = () => {
+    // wall clock timestamps: the raw stream has none, and fps=1 then means one picture per real second
+    const ffmpeg = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-nostdin',
+      '-probesize', '32768', '-analyzeduration', '0', '-flags', 'low_delay',
+      '-use_wallclock_as_timestamps', '1', '-f', 'hevc', '-i', 'pipe:0',
+      '-vf', 'fps=1', '-q:v', '4', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1'], {stdio: ['pipe', 'pipe', 'ignore']});
+    let buffer = Buffer.alloc(0);
+    ffmpeg.stdout.on('data', chunk => {
+      buffer = Buffer.concat([buffer, chunk]);
+      for (;;) {   // each picture is one complete JPEG; FF D9 (end of image) cannot occur inside one
+        const end = buffer.indexOf(Buffer.from([0xff, 0xd9]));
+        if (end < 0) break;
+        const start = buffer.indexOf(Buffer.from([0xff, 0xd8]));
+        if (start >= 0 && start < end) {
+          session.jpeg = buffer.subarray(start, end + 2);
+          for (const waiter of session.waiters.splice(0)) waiter.resolve();
+        }
+        buffer = buffer.subarray(end + 2);
+      }
+      if (buffer.length > 4_000_000) buffer = Buffer.alloc(0);
+    });
+    ffmpeg.stdin.on('error', () => {});
+    ffmpeg.on('error', error => close(error));
+    ffmpeg.on('close', () => { if (session.ffmpeg === ffmpeg) close(new Error('Decoder beendet')); });
+    session.ffmpeg = ffmpeg;
+  };
+  session.stop = liveFrames(channel, (data, key) => {
+    if (!session.synced && !key) return;   // decoding starts at a keyframe
+    if (!session.ffmpeg) startDecoder();
+    // a decoder that falls behind skips ahead to the next keyframe instead of piling up old pictures
+    if (session.ffmpeg.stdin.writableLength > 2_000_000) { session.synced = false; return; }
+    session.synced = true;
+    session.ffmpeg.stdin.write(data);
+  }, error => { console.error(`snapshot ch=${channel}: ${error.message}`); close(error); });
+  session.touch = () => { clearTimeout(session.idle); session.idle = setTimeout(() => close(), SNAPSHOT_IDLE_MS); };
+  snapshotSessions.set(channel, session);
+  return session;
+}
+
+async function snapshot(channel) {
+  const session = snapshotSession(channel);
+  session.touch();
+  if (!session.jpeg) {
+    await new Promise((resolve, reject) => {
+      const waiter = {resolve, reject};
+      session.waiters.push(waiter);
+      setTimeout(() => { const at = session.waiters.indexOf(waiter); if (at >= 0) { session.waiters.splice(at, 1); reject(new Error('Kein Bild vom NVR')); } }, 8000);
+    });
+  }
+  return session.jpeg;
 }
 
 // ---------------------------------------------------------------- clip playback
@@ -584,6 +723,19 @@ http.createServer(async (request, response) => {
     }
     enqueueThumb(item, true);
     response.writeHead(404, {'Cache-Control': 'no-store'}); response.end(); return;
+  }
+
+  if (url.pathname === '/snapshot') {
+    const channel = Number(url.searchParams.get('channel'));
+    if (!channels.includes(channel)) { response.writeHead(400); response.end(); return; }
+    try {
+      const jpeg = await snapshot(channel);
+      response.writeHead(200, {'Content-Type': 'image/jpeg', 'Content-Length': jpeg.length, 'Cache-Control': 'no-store'});
+      response.end(jpeg);
+    } catch (error) {
+      response.writeHead(502, {'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store'}); response.end('Kein Standbild');
+    }
+    return;
   }
 
   if (url.pathname === '/play') {

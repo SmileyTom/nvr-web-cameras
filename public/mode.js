@@ -5,7 +5,11 @@ const root = document.documentElement;
 const tabs = [...document.querySelectorAll('[data-mode-tab]')];
 
 const startMode = window.CAMERAS_CONFIG?.startMode === 'archive' ? 'archive' : 'live';
+// ?tablet (the walltablet's archive layer): archive only, one camera at a time, no live view or downloads
+const tablet = new URLSearchParams(location.search).has('tablet');
+if (tablet) root.dataset.tablet = '';
 function modeFromHash() {
+  if (tablet) return 'archive';
   if (location.hash.startsWith('#archiv')) return 'archive';
   if (location.hash.startsWith('#live')) return 'live';
   return startMode;

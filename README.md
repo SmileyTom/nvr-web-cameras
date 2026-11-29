@@ -27,6 +27,7 @@ public/            Browser-App (statisch, von Apache ausgeliefert)
   timeline.js        Zeitstrahl des Archivs (Canvas)
   stream.js          spielt die MP4-Streams der Dienste ab (auf iPhone/iPad über Media Source)
 archive/           Node-Dienst: Tagessuche am NVR, Archivclips per KP2P → ffmpeg → MP4, Vorschaubilder,
+                   Live-Standbilder (/snapshot?channel=N, z. B. fürs Walltablet),
                    optional KI-Nachtanalyse (analysis.mjs) mit Übergabe an Home Assistant
 unifi/             Node-Dienst: Live (Protect-API → RTSPS → ffmpeg → MP4) und Archiv (Home Assistant → ffmpeg → MP4)
 deployment/        Beispiele für Apache-vHost und Docker-Compose
@@ -39,6 +40,8 @@ Apache stellt die statischen Dateien bereit und leitet über Proxys weiter:
 | `/kp2p/` | WebSocket zum NVR, Port 10000 |
 | `/archive/` | Dienst `cameras-archive` |
 | `/unifi-live/` | Dienst `cameras-unifi` |
+
+Mit `?tablet` in der Adresse (z. B. `…/cameras/?tablet#archiv`) zeigt die Seite nur das Archiv, spielt immer nur eine Kamera ab und blendet Download und Live-Umschalter aus. So bettet das Walltablet das Archiv ein; dessen Adresse muss dafür in `frame-ancestors` des Apache-vHosts stehen.
 
 ## Einrichtung
 
