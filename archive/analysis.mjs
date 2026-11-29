@@ -481,7 +481,7 @@ export function startAnalysis(deps) {
         ? `${cam.icon} ${cam.name}: belegt ${clock(box.einflug)}–${box.ausflug ? clock(box.ausflug) : 'jetzt'}${wer ? ` (${wer})` : ''}`
           + `${box.einflug_bestaetigt ? ', Einflug gesehen' : ''} · ${box.bewegungen} Bewegungen${lang.length ? ` · ⚠️ ${lang.length}× lang` : ''}`
         : `${cam.icon} ${cam.name}: ${box.status}${box.bewegungen ? ` (${box.bewegungen} Bewegungen)` : ''}${lang.length ? ` · ⚠️ ${lang.length}× lang` : ''}`;
-      result.kameras[cam.key] = {name: cam.name, icon: cam.icon, art: 'vogelhaus', zeile, ...box, auffaellig: lang};
+      result.kameras[cam.key] = {name: cam.name, icon: cam.icon, typ: 'vogelhaus', zeile, ...box, auffaellig: lang};
     }
     for (const cam of cams.filter(c => c.kind !== 'nestbox')) {
       const own = clipsOf(cam);
@@ -495,7 +495,7 @@ export function startAnalysis(deps) {
       if (ruhig.length) teile.push(`${ruhig.length}× unauffällig${ruhigArten.length ? ` (${ruhigArten.join(', ')})` : ''}`);
       if (lang.length) teile.push(`⚠️ ${lang.length}× lang`);
       const zeile = `${cam.icon} ${cam.name}: ${own.length ? `${own.length} ${own.length === 1 ? "Clip" : "Clips"} · ${teile.join(' · ') || 'nicht ausgewertet'}` : 'keine Aufnahmen'}`;
-      result.kameras[cam.key] = {name: cam.name, icon: cam.icon, art: 'aussen', zeile, clips: own.length, episoden: eps, auffaellig: lang};
+      result.kameras[cam.key] = {name: cam.name, icon: cam.icon, typ: 'aussen', zeile, clips: own.length, episoden: eps, auffaellig: lang};
     }
     result.ki_bilder = st.aiUsed;
     result.ki_max = s.maxImages;
