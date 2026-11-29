@@ -309,6 +309,7 @@ async function searchPage(date, page) {
 }
 
 async function searchDay(date) {
+  const dayStart = Date.parse(`${date}T00:00:00Z`) / 1000;   // NVR time = local wall clock as UTC
   const all = [];
   let total = 0;
   for (let page = 1; page <= 10; page++) {
@@ -321,6 +322,7 @@ async function searchDay(date) {
   return all
     .map(item => ({channel: Number(item.Channel), type: Number(item.Type), start: Number(item.TimeStart), end: Number(item.TimeEnd)}))
     .filter(item => channels.includes(item.channel) && item.end > item.start)
+    .filter(item => item.start < dayStart + 86400 && item.end > dayStart)   // safety net: only this day (NVR time)
     .filter(item => { const key = thumbKey(item); return !seen.has(key) && seen.add(key); })
     .sort((a, b) => b.start - a.start || a.channel - b.channel);
 }
@@ -329,11 +331,20 @@ function recentDay(date) {   // today or yesterday (any time zone) changes; olde
   return Date.parse(`${date}T00:00:00Z`) >= Date.now() - 2 * 86400_000;
 }
 
+// The NVR keeps one search result per session (Reload/CurrentPage): two searches at the same time mix their
+// pages. So all day searches run strictly one after another.
+let searchChain = Promise.resolve();
+function searchDaySerial(date) {
+  const promise = searchChain.then(() => searchDay(date));
+  searchChain = promise.catch(() => {});
+  return promise;
+}
+
 function day(date) {
   const cached = dayCache.get(date);
   const ttl = recentDay(date) ? 20_000 : 10 * 60_000;
   if (cached && Date.now() - cached.at < ttl) return cached.promise;
-  const promise = searchDay(date);
+  const promise = searchDaySerial(date);
   dayCache.set(date, {at: Date.now(), promise});
   promise.catch(() => dayCache.delete(date));
   if (dayCache.size > 40) dayCache.delete(dayCache.keys().next().value);

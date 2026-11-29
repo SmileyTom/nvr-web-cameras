@@ -272,9 +272,15 @@ export function startAnalysis(deps) {
   const stateFile = date => path.join(dir, `${date}.json`);
   let running = false;
 
+  // Version 2: Nächte, die mit fehlerhafter NVR-Suche (parallele Abfragen) ausgewertet wurden, neu berechnen
+  // und neu übernehmen; die zwischengespeicherten KI-Antworten bleiben erhalten.
+  const STATE_VERSION = 2;
   async function loadState(date, max) {
-    try { return {...JSON.parse(await fs.readFile(stateFile(date), 'utf8')), max, errors: []}; }
-    catch { return {date, ai: {}, aiUsed: 0, committed: false, result: null, max, errors: []}; }
+    try {
+      const saved = JSON.parse(await fs.readFile(stateFile(date), 'utf8'));
+      if (saved.version !== STATE_VERSION) Object.assign(saved, {version: STATE_VERSION, committed: false, result: null});
+      return {...saved, max, errors: []};
+    } catch { return {date, version: STATE_VERSION, ai: {}, aiUsed: 0, committed: false, result: null, max, errors: []}; }
   }
   async function saveState(st) {
     const {max, errors, budgetHit, ...rest} = st;
@@ -311,13 +317,16 @@ export function startAnalysis(deps) {
   const archiveUrl = c => `${publicBase}/cameras/#archiv&date=${localDate(c.s)}&t=${c.s}&cam=nvr:${c.channel}`;
 
   async function clipsOfNight(date) {
-    const lists = await Promise.all([shiftDate(date, -1), date].map(d => deps.day(d).catch(() => [])));
+    // Kein stilles Leer-Ergebnis: schlägt die Suche fehl, bricht der Lauf ab und wird 10 min später wiederholt.
+    const lists = [];
+    for (const d of [shiftDate(date, -1), date]) lists.push(await deps.day(d));
     return lists.flat().filter(i => i.type !== 1)
       .map(i => ({raw: i, channel: i.channel, type: i.type, s: deps.fromNvr(i.start), e: deps.fromNvr(i.end)}))
       .sort((a, b) => a.s - b.s);
   }
   async function typicalLengths(date) {
-    const lists = await Promise.all([0, 1, 2, 3].map(k => deps.day(shiftDate(date, -k)).catch(() => [])));
+    const lists = [];
+    for (const k of [0, 1, 2, 3]) lists.push(await deps.day(shiftDate(date, -k)).catch(() => []));
     const per = new Map();
     for (const i of lists.flat()) if (i.type !== 1) (per.get(i.channel) || per.set(i.channel, []).get(i.channel)).push(i.end - i.start);
     const median = arr => { const s = [...arr].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : 40; };
