@@ -15,8 +15,14 @@ services:
       # NVR_USER / NVR_PASSWORD if your NVR needs them (see archive/server.mjs)
       # NVR_CHANNELS: 0,1,2,3           # channels shown in the archive
       # NVR_TIMEZONE: Europe/Berlin      # time zone the NVR clock runs in
+      # Optional KI-Nachtanalyse (archive/analysis.mjs): HA_BASE_URL, HA_TOKEN, OPENAI_API_KEY
+      # (optional OPENAI_MODEL, Standard gpt-4o-mini) aus der .env; PUBLIC_BASE_URL für Bild-Links
+      PUBLIC_BASE_URL: https://cameras.example.lan:8443
+    env_file:
+      - ./.env
     volumes:
       - cameras-archive-cache:/cache      # preview images of recordings (THUMB_DAYS, default 30)
+      - ./cameras/archive/analysis.json:/app/analysis.json:ro   # Kameras, Masken (siehe analysis.example.json)
   cameras-unifi:                          # optional: UniFi Protect live streams
     build: ./cameras/unifi
     restart: unless-stopped

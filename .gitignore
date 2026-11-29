@@ -8,3 +8,4 @@ README.local.md
 .env
 .DS_Store
 node_modules/
+archive/analysis.json

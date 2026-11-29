@@ -3,10 +3,13 @@
 //   GET /play?channel&start&end&type[&id]   clip as fragmented H.264 MP4
 //   GET /api/clip?id=…             real start (ms) of a clip started with that id
 //   GET /thumb?channel&start&end&type      cached preview image (JPEG)
+//   GET /api/analysis?date=YYYY-MM-DD      KI-Nachtanalyse der Nacht, die an diesem Morgen endet (analysis.mjs)
 import http from 'node:http';
 import {spawn} from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
+import {startAnalysis} from './analysis.mjs';
 
 const host = process.env.NVR_HOST;
 if (!host) { console.error('NVR_HOST is required (IP or hostname of the NVR)'); process.exit(1); }
@@ -344,6 +347,62 @@ const queue = [];
 const queued = new Set();
 let thumbWorker = false;
 
+// Vorschaubilder und Einzelbilder für die Nachtanalyse greifen nacheinander auf den NVR zu;
+// eine Wiedergabe hat immer Vorrang (abortThumb bricht das laufende Bild ab).
+let nvrChain = Promise.resolve();
+function withNvr(job) {
+  const run = nvrChain.then(async () => { while (activePlaybacks > 0) await sleep(1000); return job(); });
+  nvrChain = run.catch(() => {});
+  return run;
+}
+
+// Ein Einzelbild `offset` Sekunden nach Beginn der Aufnahme als JPEG-Puffer (für die Nachtanalyse),
+// optional mit Ausschnitt crop = {x, y, w, h} (Anteile 0..1).
+function grabFrame(item, offset, {width = 640, crop = null} = {}) {
+  return withNvr(() => new Promise((resolve, reject) => {
+    const temp = path.join(os.tmpdir(), `frame-${item.channel}-${item.start}-${Math.round(offset)}-${process.pid}.jpg`);
+    const target = (item.start + offset) * 1000;
+    let fed = 0, closed = false, aborted = false;
+    abortThumb = () => { aborted = true; finishInput(); };
+    const filters = [];
+    if (crop) filters.push(`crop=iw*${crop.w}:ih*${crop.h}:iw*${crop.x}:ih*${crop.y}`);
+    filters.push(`scale=${width}:-2`);
+    const ffmpeg = spawn('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error', '-nostdin', '-f', 'hevc', '-i', 'pipe:0',
+      '-vf', filters.join(','), '-q:v', '4', '-update', '1', '-y', temp,
+    ], {stdio: ['pipe', 'ignore', 'pipe']});
+    const deadline = setTimeout(() => finishInput(), 40_000);
+    const from = item.start + Math.max(0, Math.floor(offset) - 2);
+    const stopReplay = replay(item.channel, from, Math.min(item.end, from + 30), item.type, {
+      onFrame(frame, timestamp) {
+        if (closed) return;
+        fed++; ffmpeg.stdin.write(frame);
+        if (timestamp >= target) finishInput();
+      },
+      onEnd: () => finishInput(),
+      onError: error => { finishInput(); if (!fed) reject(error); },
+    });
+    function finishInput() {
+      if (closed) return;
+      closed = true; clearTimeout(deadline); stopReplay();
+      if (!ffmpeg.stdin.writableEnded) ffmpeg.stdin.end();
+    }
+    ffmpeg.stdin.on('error', () => {});
+    ffmpeg.stderr.on('data', () => {});
+    ffmpeg.on('error', error => { finishInput(); reject(error); });
+    ffmpeg.on('close', async code => {
+      finishInput();
+      abortThumb = null;
+      try {
+        if (aborted) throw new Error('abgebrochen (Wiedergabe hat Vorrang)');
+        if (code !== 0 || !fed) throw new Error(fed ? `ffmpeg ${code}` : 'Keine Bilddaten');
+        resolve(await fs.readFile(temp));
+      } catch (error) { reject(error); }
+      finally { fs.rm(temp, {force: true}).catch(() => {}); }
+    });
+  }));
+}
+
 function thumbKey(item) { return `${item.channel}-${item.start}-${item.type}`; }
 function thumbFile(key) { return path.join(thumbDir, `${key}.jpg`); }
 
@@ -413,7 +472,7 @@ async function pumpThumbs() {
       while (activePlaybacks > 0) await sleep(1000);    // playback always has priority
       const item = queue.shift();
       const key = thumbKey(item);
-      try { if (!thumbs.has(key)) await makeThumb(item); }
+      try { if (!thumbs.has(key)) await withNvr(() => makeThumb(item)); }
       catch (error) {
         if (error.aborted) { queue.unshift(item); continue; }   // try again after the playback
         failedThumbs.set(key, Date.now()); console.error(`thumb ${key}: ${error.message}`);
@@ -452,6 +511,11 @@ cleanThumbs();
 setInterval(cleanThumbs, 12 * 3600_000).unref();
 if (backgroundThumbs) { setTimeout(warmThumbs, 10_000); setInterval(warmThumbs, 2 * 60_000); }
 
+const analysis = startAnalysis({
+  cacheDir: process.env.CACHE_DIR || '/cache', day, fromNvr, thumbKey, thumbFile,
+  hasThumb: key => thumbs.has(key), enqueueThumb, grabFrame,
+});
+
 // ---------------------------------------------------------------- HTTP
 function sendJson(response, status, value) {
   response.writeHead(status, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'});
@@ -482,6 +546,13 @@ http.createServer(async (request, response) => {
       }))});
     } catch (error) { sendJson(response, 502, {error: error.message}); }
     return;
+  }
+
+  if (url.pathname === '/api/analysis') {
+    const date = url.searchParams.get('date') || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return sendJson(response, 400, {error: 'Ungültiges Datum'});
+    const result = await analysis.get(date);
+    return result ? sendJson(response, 200, result) : sendJson(response, 404, {error: 'Keine Analyse für diese Nacht'});
   }
 
   if (url.pathname === '/api/clip') {
