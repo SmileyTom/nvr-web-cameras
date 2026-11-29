@@ -23,7 +23,27 @@ if (!haBase || !haToken) console.warn('HA_BASE_URL/HA_TOKEN missing – no UniFi
 let active = 0;
 
 // ================================================================ live
-function streamUrl(id) {
+// Protect offers up to three RTSPS channels per camera: high (4K here), medium (720p) and low (360p).
+// Each live quality takes the matching channel, so small tiles need no 4K decoding.
+const CHANNELS = {original: ['high', 'medium', 'low'], balanced: ['medium', 'high', 'low'], compact: ['low', 'medium', 'high']};
+// Stream addresses and codecs rarely change; remembering them saves the API call and ffprobe on each start.
+const sourceCache = new Map();   // camera id -> {at, streams}
+const codecCache = new Map();    // stream address -> codec
+const SOURCE_TTL = 10 * 60_000;
+// Live streams across all viewers. Most channels are passed on unchanged and cost next to nothing;
+// only converted ones (AV1) need real work.
+const MAX_LIVE = Number(process.env.UNIFI_MAX_LIVE) || 12;
+
+async function streamUrl(id, quality) {
+  const cached = sourceCache.get(id);
+  const streams = cached && Date.now() - cached.at < SOURCE_TTL ? cached.streams : await fetchStreams(id);
+  sourceCache.set(id, {at: cached?.streams === streams ? cached.at : Date.now(), streams});
+  const source = CHANNELS[quality].map(name => streams[name]).find(url => typeof url === 'string' && url.startsWith('rtsps://'));
+  if (!source) throw new Error('Kein aktiver RTSPS-Stream');
+  return source;
+}
+
+function fetchStreams(id) {
   return new Promise((resolve, reject) => {
     if (!protectBase || !protectKey) return reject(new Error('UniFi-Protect-Zugang fehlt'));
     const url = new URL(`${protectBase}/proxy/protect/integration/v1/cameras/${id}/rtsps-stream`);
@@ -40,9 +60,8 @@ function streamUrl(id) {
       response.on('end', () => {
         try {
           const streams = JSON.parse(body);
-          const source = streams.low || streams.medium || streams.high;
-          if (typeof source !== 'string' || !source.startsWith('rtsps://')) throw new Error('Kein aktiver RTSPS-Stream');
-          resolve(source);
+          if (!streams || typeof streams !== 'object') throw new Error('Unerwartete Antwort');
+          resolve(streams);
         } catch (error) { reject(error); }
       });
     });
@@ -51,7 +70,13 @@ function streamUrl(id) {
   });
 }
 
-function codecOf(source) {
+async function codecOf(source) {
+  if (codecCache.has(source)) return codecCache.get(source);
+  const codec = await probeCodec(source);
+  if (codec) codecCache.set(source, codec);
+  return codec;
+}
+function probeCodec(source) {
   return new Promise(resolve => {
     const probe = spawn('ffprobe', [
       '-v', 'error', '-rtsp_transport', 'tcp', '-select_streams', 'v:0',
@@ -70,16 +95,22 @@ async function live(url, response) {
   if (!id) { response.writeHead(404); response.end(); return; }
   const quality = ['original', 'balanced', 'compact'].includes(url.searchParams.get('quality'))
     ? url.searchParams.get('quality') : 'original';
-  if (active >= 4) { response.writeHead(429); response.end('Zu viele Streams'); return; }
+  if (active >= MAX_LIVE) { response.writeHead(429); response.end('Zu viele Streams'); return; }
   active++;
   let source;
-  try { source = await streamUrl(id); }
+  try { source = await streamUrl(id, quality); }
   catch (error) { active--; console.error(`UniFi-Verbindung: ${error.message}`); response.writeHead(502); response.end('UniFi-Stream nicht verfügbar'); return; }
   if (response.destroyed) { active--; return; }
-  const codec = await codecOf(source);
+  let codec = await codecOf(source);
+  // a channel that has to be converted anyway (AV1) is taken from 720p instead of 4K: far less work, same result
+  if (codec !== 'h264' && quality === 'original') {
+    try { source = await streamUrl(id, 'balanced'); codec = await codecOf(source); } catch { /* keep the first */ }
+  }
   if (response.destroyed) { active--; return; }
 
-  const encode = quality === 'compact'
+  // H.264 channels go out unchanged; others (AV1 at the Einfahrt) are converted to the size of the quality
+  const encode = codec === 'h264' ? ['-c:v', 'copy']
+    : quality === 'compact'
     ? ['-vf', 'fps=7,scale=w=min(480\\,iw):h=-2', '-c:v', 'libx264', '-preset', 'veryfast',
       '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-b:v', '320k', '-maxrate', '400k',
       '-bufsize', '640k', '-g', '14']
@@ -87,10 +118,8 @@ async function live(url, response) {
       ? ['-vf', 'fps=10,scale=w=min(800\\,iw):h=-2', '-c:v', 'libx264', '-preset', 'veryfast',
         '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-b:v', '700k', '-maxrate', '850k',
         '-bufsize', '1400k', '-g', '20']
-      : codec === 'h264'
-        ? ['-c:v', 'copy']
-        : ['-vf', 'fps=12,scale=960:-2', '-c:v', 'libx264', '-preset', 'ultrafast',
-          '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-g', '24'];
+      : ['-vf', 'fps=15,scale=w=min(1280\\,iw):h=-2', '-c:v', 'libx264', '-preset', 'veryfast',
+        '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-g', '30'];
   const ffmpeg = spawn('ffmpeg', [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
     '-rtsp_transport', 'tcp', '-i', source,
@@ -106,8 +135,16 @@ async function live(url, response) {
   response.on('drain', () => ffmpeg.stdout.resume());
   ffmpeg.stderr.on('data', chunk => console.error(`UniFi ffmpeg: ${String(chunk).trim().replaceAll(source, '[stream]')}`));
   ffmpeg.on('error', error => { console.error(`UniFi ffmpeg: ${error.message}`); if (!response.headersSent) response.writeHead(502); response.end(); finish(); });
-  ffmpeg.on('close', code => { if (code && !done) console.error(`UniFi ffmpeg beendet mit ${code}`); if (!response.writableEnded) response.end(); finish(); });
-  response.on('close', () => { if (!response.writableEnded) ffmpeg.kill('SIGTERM'); finish(); });
+  ffmpeg.on('close', code => { if (code && !done) { console.error(`UniFi ffmpeg beendet mit ${code}`); sourceCache.delete(id); } if (!response.writableEnded) response.end(); finish(); });
+  response.on('close', () => {
+    // A paused ffmpeg can hang in a full pipe and ignore SIGTERM: close the pipe and make sure it ends.
+    if (!response.writableEnded && ffmpeg.exitCode === null) {
+      ffmpeg.stdout.destroy();
+      ffmpeg.kill('SIGTERM');
+      setTimeout(() => { if (ffmpeg.exitCode === null) ffmpeg.kill('SIGKILL'); }, 3000).unref();
+    }
+    finish();
+  });
 }
 
 // ================================================================ archive via Home Assistant
