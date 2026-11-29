@@ -112,6 +112,8 @@ html.stage-full,html.stage-full body{overflow:hidden}
 .clip-thumb img{display:block;width:100%;height:100%;object-fit:cover}
 .stage video[poster]{background:#000}
 .clip-time{font-variant-numeric:tabular-nums}
+.clip-ai{overflow:hidden;min-width:0;color:#bcb0be;font-size:11.5px;text-overflow:ellipsis;white-space:nowrap}
+.clip-ai::before{content:"·";margin-right:6px;color:#6f6680}
 .clip-length{min-width:3.6em;color:#9d93a9;font-size:12px;text-align:right;font-variant-numeric:tabular-nums}
 
 /* ---------- view switch, timeline, gallery ---------- */

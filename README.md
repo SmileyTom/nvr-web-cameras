@@ -26,7 +26,8 @@ public/            Browser-App (statisch, von Apache ausgeliefert)
   recordings.js      Archiv: Tagesliste, Filter, Galerie und Wiedergabe (archive.css)
   timeline.js        Zeitstrahl des Archivs (Canvas)
   stream.js          spielt die MP4-Streams der Dienste ab (auf iPhone/iPad über Media Source)
-archive/           Node-Dienst: Tagessuche am NVR, Archivclips per KP2P → ffmpeg → MP4, Vorschaubilder
+archive/           Node-Dienst: Tagessuche am NVR, Archivclips per KP2P → ffmpeg → MP4, Vorschaubilder,
+                   optional KI-Nachtanalyse (analysis.mjs) mit Übergabe an Home Assistant
 unifi/             Node-Dienst: Live (Protect-API → RTSPS → ffmpeg → MP4) und Archiv (Home Assistant → ffmpeg → MP4)
 deployment/        Beispiele für Apache-vHost und Docker-Compose
 ```
@@ -50,6 +51,20 @@ Apache stellt die statischen Dateien bereit und leitet über Proxys weiter:
 5. `docker compose up -d --build` ausführen und die Seite im LAN öffnen. Werden die Dienste später neu gebaut, danach Apache neu laden (`apachectl -k graceful`): Apache merkt sich die Container-Adressen, und neu erstellte Container können ihre Adressen getauscht haben.
 
 Ohne UniFi Protect lässt du `cameras-unifi`, den Proxy `/unifi-live/` und die `unifi`-Einträge der Config einfach weg.
+
+## KI-Nachtanalyse (optional)
+
+`cameras-archive` kann die Bewegungsclips jeder Nacht per KI einordnen: Außenkameras nach Tier, Person, Fahrzeug oder Fehlalarm, Nistkästen nach „belegt von–bis“ und Vogelart, dazu auffällig lange Clips. Kameras, Masken und Bildbeschreibungen stehen in `archive/analysis.json` (Vorlage `analysis.example.json`). Zugang über `OPENAI_API_KEY` sowie `HA_BASE_URL`/`HA_TOKEN`; das Ergebnis geht an das HA-Skript `script.nvr_nachtanalyse_uebernehmen`. Ohne diese Angaben läuft das Archiv wie bisher.
+
+Im Archiv erscheinen die Ergebnisse direkt:
+
+- In der Liste steht die KI-Einordnung neben jeder ausgewerteten Aufzeichnung. Tiere, Personen und Fahrzeuge zählen außerdem zu den passenden Filtern.
+- Im Zeitstrahl ist ein belegter Nistkasten gelb hinterlegt.
+- Auffällig lange Clips tragen eine orange Kappe und ein ⚠️ in Liste und Galerie.
+
+### Direkt zu einer Aufnahme springen
+
+`/cameras/#archiv&date=2026-11-28&t=1795887390&cam=nvr:3` öffnet den Tag, wählt die Kamera aus und spielt die Aufnahme zu diesem Zeitpunkt ab. `t` ist in Unix-Sekunden angegeben; fehlt es, öffnet sich nur der Tag. Der Nachtbericht in Home Assistant verlinkt so auf seine Clips.
 
 ## Tastatur im Archiv
 

@@ -13,7 +13,8 @@ export class Timeline {
     this.onPick = onPick;
     this.onHover = onHover;
     this.lanes = [];          // [{ref, icon, name}]
-    this.bars = [];           // [{lane, start, end, kind, coverage, item}]
+    this.bars = [];           // [{lane, start, end, kind, coverage, mark, item}]
+    this.bands = [];          // [{lane, start, end}] background, e.g. nest box occupied
     this.dayStart = 0; this.dayEnd = 86400;
     this.viewStart = 0; this.viewEnd = 86400;
     this.playhead = null;
@@ -40,7 +41,7 @@ export class Timeline {
     if (changed) { this.viewStart = dayStart; this.viewEnd = dayEnd; }
     this.request();
   }
-  setData(lanes, bars) { this.lanes = lanes; this.bars = bars; this.request(); }
+  setData(lanes, bars, bands = []) { this.lanes = lanes; this.bars = bars; this.bands = bands; this.request(); }
   setPlayhead(seconds, follow) {
     this.playhead = seconds;
     if (follow && seconds != null && Date.now() - this.touchedAt > 5000) {
@@ -176,6 +177,16 @@ export class Timeline {
       g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(x, AXIS, w - x, h - AXIS);
     }
 
+    // bands (e.g. nest box occupied): a tinted strip behind the bars of that lane
+    for (const band of this.bands) {
+      const index = laneIndex.get(band.lane);
+      if (index === undefined || band.end < this.viewStart || band.start > this.viewEnd) continue;
+      const x1 = Math.max(GUTTER, this.xOf(band.start)), x2 = Math.min(w, this.xOf(band.end));
+      const top = AXIS + index * laneH;
+      g.fillStyle = 'rgba(245,200,102,.16)'; g.fillRect(x1, top, Math.max(1, x2 - x1), laneH);
+      g.fillStyle = 'rgba(245,200,102,.75)'; g.fillRect(x1, top + laneH - 1.5, Math.max(1, x2 - x1), 1.5);
+    }
+
     // bars: coverage first, events on top
     for (const pass of [true, false]) {
       for (const bar of this.bars) {
@@ -185,7 +196,12 @@ export class Timeline {
         const x1 = Math.max(GUTTER, this.xOf(bar.start)), x2 = Math.min(w, this.xOf(bar.end));
         const top = AXIS + index * laneH;
         if (pass) { g.fillStyle = 'rgba(129,147,184,.38)'; g.fillRect(x1, top + 1, Math.max(1, x2 - x1), laneH - 2); }
-        else { g.fillStyle = this.colour(`kind-${bar.kind}`); g.fillRect(x1, top + 2, Math.max(2, x2 - x1), laneH - 4); }
+        else {
+          g.fillStyle = this.colour(`kind-${bar.kind}`); g.fillRect(x1, top + 2, Math.max(2, x2 - x1), laneH - 4);
+          if (bar.mark) {   // conspicuously long (night analysis): a warning cap above the bar
+            g.fillStyle = '#ffb02e'; g.fillRect(x1 - 1, top, Math.max(4, x2 - x1 + 2), 2.5);
+          }
+        }
       }
     }
 

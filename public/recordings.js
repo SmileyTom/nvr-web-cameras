@@ -31,6 +31,8 @@ const KINDS = [
 const KIND_NAMES = {motion: 'Bewegung', person: 'Person', vehicle: 'Fahrzeug', animal: 'Tier', alarm: 'Alarm', continuous: 'Daueraufnahme'};
 const KIND_ORDER = ['person', 'vehicle', 'animal', 'alarm', 'motion', 'continuous'];   // the first one found colours the dot
 const NVR_KINDS = {1: 'continuous', 2: 'motion', 4: 'alarm', 8: 'alarm'};
+// KI-Nachtanalyse (archive/analysis.mjs): Einordnung je NVR-Clip -> Filterart
+const AI_KINDS = {Vogel: 'animal', Tier: 'animal', Person: 'person', Fahrzeug: 'vehicle'};
 const UNIFI_KINDS = {person: 'person', face: 'person', vehicle: 'vehicle', licensePlate: 'vehicle', animal: 'animal',
   package: 'alarm', ring: 'alarm', audio: 'alarm', motion: 'motion'};
 
@@ -71,6 +73,7 @@ const state = {
   syncHold: false,      // the shared clock waits for a camera
   group: {clock: null, last: 0},   // shared clock (real seconds) while several cameras play
   bars: [],             // what the timeline shows
+  bands: [],            // nest box occupancy from the night analysis: [{lane, start, end}]
   clip: null,           // {id, from, end, first (real start in s once known), fresh, retries}
   range: [0, 1],        // real seconds covered by the progress bar
 };
@@ -141,8 +144,10 @@ function buildChips() {
   const camerasBox = $('#archive-cameras');
   for (const ref of cameraRefs) {
     const cam = allCameras.get(ref);
-    camerasBox.append(chip(cam.name, state.cameras.has(ref), () => toggleIn(state.cameras, ref),
-      {icon: cam.icon, title: cam.archiveName || cam.name, isOn: () => state.cameras.has(ref)}));
+    const button = chip(cam.name, state.cameras.has(ref), () => toggleIn(state.cameras, ref),
+      {icon: cam.icon, title: cam.archiveName || cam.name, isOn: () => state.cameras.has(ref)});
+    button.dataset.camera = ref;
+    camerasBox.append(button);
   }
   const kindsBox = $('#archive-types');
   for (const kind of KINDS) {
@@ -161,16 +166,40 @@ async function fetchJson(url) {
   if (!response.ok) throw Error(data.error || `HTTP ${response.status}`);
   return data;
 }
+// The night analysis of the nights that touch this day: the one ending this morning and the one starting
+// this evening. Optional – without it the archive works as before.
+async function loadAnalysis(day) {
+  const clips = new Map(), bands = [];
+  const results = await Promise.allSettled([day, shiftDay(day, 1)].map(date =>
+    fetchJson(`${NVR_API}/api/analysis?${new URLSearchParams({date})}`)));
+  for (const result of results) {
+    if (result.status !== 'fulfilled') continue;
+    for (const clip of result.value.clips || []) clips.set(`${clip.ch}-${clip.s}`, clip);
+    for (const box of Object.values(result.value.kameras || {})) {
+      if (box.typ === 'vogelhaus' && box.belegt && box.kanal != null) {
+        bands.push({lane: `nvr:${box.kanal}`, start: box.einflug, end: box.ausflug || Date.now() / 1000, title: box.art || 'Vogel'});
+      }
+    }
+  }
+  return {clips, bands};
+}
 async function loadNvr(day) {
-  if (!cfg.nvr?.cameras?.length) return [];
-  const data = await fetchJson(`${NVR_API}/api/day?${new URLSearchParams({date: day})}`);
-  return data.items.map(item => {
-    const kinds = [NVR_KINDS[item.type] || 'motion'];
+  if (!cfg.nvr?.cameras?.length) return {items: [], bands: []};
+  const [data, analysis] = await Promise.all([
+    fetchJson(`${NVR_API}/api/day?${new URLSearchParams({date: day})}`),
+    loadAnalysis(day).catch(() => ({clips: new Map(), bands: []})),
+  ]);
+  const items = data.items.map(item => {
+    const ai = item.type !== 1 ? analysis.clips.get(`${item.channel}-${item.start}`) : null;
+    const base = NVR_KINDS[item.type] || 'motion';
+    const kinds = [ai && AI_KINDS[ai.k] && base === 'motion' ? AI_KINDS[ai.k] : base];
     return {
-      ...item, source: 'nvr', id: `nvr-${item.channel}-${item.start}-${item.type}`, kinds, kind: kinds[0],
+      ...item, source: 'nvr', id: `nvr-${item.channel}-${item.start}-${item.type}`, kinds, kind: kinds[0], ai,
+      label: ai ? `${KIND_NAMES[kinds[0]]} · KI: ${ai.t || ai.k}${ai.lang ? ' · ⚠️ auffällig lang' : ''}` : undefined,
       thumbUrl: item.thumb ? `${NVR_API}/thumb?${new URLSearchParams({channel: item.channel, start: item.start, end: item.end, type: item.type})}` : '',
     };
   });
+  return {items, bands: analysis.bands};
 }
 async function loadUnifi(day) {
   if (!hasUnifi) return [];
@@ -207,7 +236,8 @@ async function loadDay(day, {force = false, quiet = false} = {}) {
     nvr.status === 'rejected' ? `NVR: ${nvr.reason?.message}` : '',
     unifi.status === 'rejected' ? `UniFi: ${unifi.reason?.message}` : '',
   ].filter(Boolean);
-  state.items = [...(nvr.value || []), ...(unifi.value || [])].sort((a, b) => b.start - a.start);
+  state.items = [...(nvr.value?.items || []), ...(unifi.value || [])].sort((a, b) => b.start - a.start);
+  state.bands = nvr.value?.bands || [];
   state.loadedDay = day;
   if (state.current) state.current = state.items.find(item => item.id === state.current.id) || state.current;
   applyFilter();
@@ -238,8 +268,8 @@ function updateTimeline() {
   // continuous recordings are always shown (grey): they tell where there is something to watch
   state.bars = state.items
     .filter(item => state.cameras.has(item.camera) && (item.kind === 'continuous' || item.kinds.some(kind => state.kinds.has(kind))))
-    .map(item => ({lane: item.camera, start: item.start, end: item.end, kind: item.kind, coverage: item.kind === 'continuous', item}));
-  timeline.setData(lanes, state.bars);
+    .map(item => ({lane: item.camera, start: item.start, end: item.end, kind: item.kind, coverage: item.kind === 'continuous', mark: !!item.ai?.lang, item}));
+  timeline.setData(lanes, state.bars, state.bands.filter(band => state.cameras.has(band.lane)));
 }
 setInterval(() => { if (state.day === today()) timeline.setDay(...dayBounds(state.day), Date.now() / 1000); }, 30_000);
 
@@ -267,6 +297,8 @@ function hoverMoment(point) {
   const cam = allCameras.get(point.lane);
   const parts = [`${cam?.icon ?? ''} ${cam?.name ?? ''}`.trim(), timeOf(point.time)];
   if (hit) parts.push(kindLabel(hit.item));
+  const band = state.bands.find(b => b.lane === point.lane && b.start <= point.time && b.end >= point.time);
+  if (band && !hit) parts.push(`🐦 belegt (${band.title})`);
   tip.replaceChildren();
   if (hit?.item.thumbUrl) { const image = document.createElement('img'); image.src = hit.item.thumbUrl; image.alt = ''; tip.append(image); }
   const text = document.createElement('span'); text.textContent = parts.join(' · '); tip.append(text);
@@ -298,7 +330,8 @@ function renderGallery() {
       image.addEventListener('error', () => image.remove());
       picture.append(image);
     }
-    const length = document.createElement('span'); length.className = 'card-length'; length.textContent = clock(item.end - item.start);
+    const length = document.createElement('span'); length.className = 'card-length';
+    length.textContent = `${item.ai?.lang ? '⚠️ ' : ''}${clock(item.end - item.start)}`;
     picture.append(length);
     const info = document.createElement('span'); info.className = 'card-info';
     const dot = document.createElement('span'); dot.className = 'type-dot';
@@ -356,6 +389,11 @@ function renderList() {
     const name = document.createElement('span'); name.className = 'clip-camera';
     const dot = document.createElement('span'); dot.className = 'type-dot';
     name.append(dot, `${camera(item)?.icon ?? ''} ${cameraName(item)}`.trim());
+    if (item.ai) {
+      const ai = document.createElement('span'); ai.className = 'clip-ai';
+      ai.textContent = `${item.ai.lang ? '⚠️ ' : ''}${item.ai.t || item.ai.k}`;
+      name.append(ai);
+    }
     const time = document.createElement('span'); time.className = 'clip-time'; time.textContent = timeOf(item.start);
     const length = document.createElement('span'); length.className = 'clip-length'; length.textContent = clock(item.end - item.start);
     row.title = `${kindLabel(item)} · ${camera(item)?.archiveName || cameraName(item)}`;
@@ -858,9 +896,45 @@ document.addEventListener('keydown', event => {
   action();
 });
 
+// ---------- links into the archive ----------
+// #archiv&date=YYYY-MM-DD&t=<Unix-Sekunden>&cam=nvr:3 opens that day and plays the recording at that moment
+// (used by the night report in Home Assistant). The hash is reset to #archiv afterwards.
+function linkFromHash() {
+  if (!location.hash.startsWith('#archiv&')) return null;
+  const params = new URLSearchParams(location.hash.slice('#archiv&'.length));
+  const date = params.get('date') || '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const t = Number(params.get('t'));
+  const cam = params.get('cam');
+  return {date: date > today() ? today() : date, t: Number.isFinite(t) && t > 0 ? t : null, cam: allCameras.has(cam) ? cam : null};
+}
+async function openLink(link) {
+  history.replaceState(null, '', '#archiv');
+  if (link.cam && !state.cameras.has(link.cam)) {
+    state.cameras.add(link.cam);
+    document.querySelector(`#archive-cameras [data-camera="${link.cam}"]`)?.setAttribute('aria-pressed', 'true');
+    savePrefs();
+  }
+  await loadDay(link.date, {force: true});
+  if (link.t === null) return;
+  const own = state.items.filter(item => item.kind !== 'continuous' && (!link.cam || item.camera === link.cam));
+  const hit = own.find(item => item.start <= link.t && item.end >= link.t)
+    || own.filter(item => item.start >= link.t).sort((a, b) => a.start - b.start)[0]
+    || own.sort((a, b) => Math.abs(a.start - link.t) - Math.abs(b.start - link.t))[0];
+  if (!hit) { flash('Diese Aufnahme gibt es nicht mehr', 4000); return; }
+  setView('timeline');
+  play(hit, Math.max(hit.start, Math.min(link.t, hit.end - 1)));
+}
+window.addEventListener('hashchange', () => {
+  const link = linkFromHash();
+  if (link && document.documentElement.dataset.mode === 'archive') openLink(link);
+});
+
 // ---------- mode / visibility ----------
 function onMode() {
   if (document.documentElement.dataset.mode === 'archive') {
+    const link = linkFromHash();
+    if (link) { openLink(link); return; }
     // today keeps growing, so refresh it whenever the archive is opened
     loadDay(state.day || today(), {force: !state.day || state.day === today()});
   } else { stopVideo(); setWindowFill(false); }
