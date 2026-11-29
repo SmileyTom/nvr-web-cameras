@@ -274,11 +274,13 @@ export function startAnalysis(deps) {
 
   // Version 2: Nächte, die mit fehlerhafter NVR-Suche (parallele Abfragen) ausgewertet wurden, neu berechnen
   // und neu übernehmen; die zwischengespeicherten KI-Antworten bleiben erhalten.
-  const STATE_VERSION = 2;
+  // Version 3: Ergebnis enthält zusätzlich die Einordnung je Clip (für die Archivseite); nur neu berechnen.
+  const STATE_VERSION = 3;
   async function loadState(date, max) {
     try {
       const saved = JSON.parse(await fs.readFile(stateFile(date), 'utf8'));
-      if (saved.version !== STATE_VERSION) Object.assign(saved, {version: STATE_VERSION, committed: false, result: null});
+      if ((saved.version || 1) < 2) Object.assign(saved, {committed: false, result: null});
+      if ((saved.version || 1) < STATE_VERSION) Object.assign(saved, {version: STATE_VERSION, result: null});
       return {...saved, max, errors: []};
     } catch { return {date, version: STATE_VERSION, ai: {}, aiUsed: 0, committed: false, result: null, max, errors: []}; }
   }
@@ -347,7 +349,7 @@ export function startAnalysis(deps) {
     });
   }
 
-  async function analyzeNestbox(st, cam, clips, night, now, enabled, exterior) {
+  async function analyzeNestbox(st, cam, clips, night, now, enabled, exterior, notes) {
     const n = clips.length;
     const base = {bewegungen: n, belegt: false, einflug: null, ausflug: null, dauer_h: 0, voegel: 0, art: '', unterbrechungen: 0, status: n ? 'leer' : 'keine Aufnahmen'};
     if (!n) return base;
@@ -372,6 +374,10 @@ export function startAnalysis(deps) {
         }
       }
       if (!refined) break;
+    }
+    for (const [i, r] of res) {
+      notes.push({ch: cam.channel, s: clips[i].s, e: clips[i].e, k: r.vogel ? 'Vogel' : 'leer', rel: !!r.vogel,
+        t: r.vogel ? `${r.anzahl > 1 ? `${r.anzahl} ` : ''}${r.art && r.art !== 'unbekannt' ? r.art : 'Vogel'} im Kasten` : 'Kasten leer'});
     }
     if (!res.size) return {...base, status: enabled ? 'nicht ausgewertet (KI-Grenze)' : 'KI aus'};
     const known = [...res.keys()].sort((a, b) => a - b);
@@ -411,7 +417,7 @@ export function startAnalysis(deps) {
     return eps;
   }
 
-  async function analyzeOutdoor(st, cam, clips, s, enabled) {
+  async function analyzeOutdoor(st, cam, clips, s, enabled, notes) {
     const eps = episodesOf(clips, s.gap * 60);
     const out = [];
     for (const ep of eps) {
@@ -431,6 +437,9 @@ export function startAnalysis(deps) {
             [await prepareImage(frame, cam, dir, 1024, 576)], 'episode_genau', SCHEMA_EVENT, 'high');
         });
         if (r2) r = r2;
+      }
+      if (r) for (const c of ep.clips) {
+        notes.push({ch: cam.channel, s: c.s, e: c.e, k: r.kategorie, rel: RELEVANT.includes(r.kategorie), t: r.beschreibung || label(r)});
       }
       out.push({
         start: ep.s, ende: ep.e, clips: ep.clips.length,
@@ -469,6 +478,7 @@ export function startAnalysis(deps) {
       }
     }
     // 2. Nistkästen, 3. Außenkameras
+    const notes = [];   // Einordnung je Clip für die Archivseite: {ch, s, e, k, t, rel, lang}
     const result = {nacht: date, aktualisiert: new Date(now * 1000).toISOString(), fenster_vogelhaus: [night.birdStart, night.birdEnd],
       fenster_aussen: [night.outStart, night.outEnd], kameras: {}};
     for (const cam of cams.filter(c => c.kind === 'nestbox')) {
@@ -484,18 +494,18 @@ export function startAnalysis(deps) {
         return r ? r.vogel : null;
       } : null;
       const own = clipsOf(cam);
-      const box = await analyzeNestbox(st, cam, own, night, now, enabledOf.get(cam.channel), exterior);
+      const box = await analyzeNestbox(st, cam, own, night, now, enabledOf.get(cam.channel), exterior, notes);
       const lang = longs[cam.channel];
       const wer = [box.art, box.voegel > 1 ? `${box.voegel} Vögel` : ''].filter(Boolean).join(', ');
       const zeile = box.belegt
         ? `${cam.icon} ${cam.name}: belegt ${clock(box.einflug)}–${box.ausflug ? clock(box.ausflug) : 'jetzt'}${wer ? ` (${wer})` : ''}`
           + `${box.einflug_bestaetigt ? ', Einflug gesehen' : ''} · ${box.bewegungen} ${box.bewegungen === 1 ? "Bewegung" : "Bewegungen"}${lang.length ? ` · ⚠️ ${lang.length}× lang` : ''}`
         : `${cam.icon} ${cam.name}: ${box.status}${box.bewegungen ? ` (${box.bewegungen} ${box.bewegungen === 1 ? "Bewegung" : "Bewegungen"})` : ''}${lang.length ? ` · ⚠️ ${lang.length}× lang` : ''}`;
-      result.kameras[cam.key] = {name: cam.name, icon: cam.icon, typ: 'vogelhaus', zeile, ...box, auffaellig: lang};
+      result.kameras[cam.key] = {name: cam.name, icon: cam.icon, typ: 'vogelhaus', kanal: cam.channel, zeile, ...box, auffaellig: lang};
     }
     for (const cam of cams.filter(c => c.kind !== 'nestbox')) {
       const own = clipsOf(cam);
-      const eps = await analyzeOutdoor(st, cam, own, s, enabledOf.get(cam.channel));
+      const eps = await analyzeOutdoor(st, cam, own, s, enabledOf.get(cam.channel), notes);
       const lang = longs[cam.channel];
       const relevant = eps.filter(e => e.relevant);
       const ruhig = eps.filter(e => !e.relevant);
@@ -505,8 +515,17 @@ export function startAnalysis(deps) {
       if (ruhig.length) teile.push(`${ruhig.length}× unauffällig${ruhigArten.length ? ` (${ruhigArten.join(', ')})` : ''}`);
       if (lang.length) teile.push(`⚠️ ${lang.length}× lang`);
       const zeile = `${cam.icon} ${cam.name}: ${own.length ? `${own.length} ${own.length === 1 ? "Clip" : "Clips"} · ${teile.join(' · ') || 'nicht ausgewertet'}` : 'keine Aufnahmen'}`;
-      result.kameras[cam.key] = {name: cam.name, icon: cam.icon, typ: 'aussen', zeile, clips: own.length, episoden: eps, auffaellig: lang};
+      result.kameras[cam.key] = {name: cam.name, icon: cam.icon, typ: 'aussen', kanal: cam.channel, zeile, clips: own.length, episoden: eps, auffaellig: lang};
     }
+    const byClip = new Map(notes.map(n => [`${n.ch}:${n.s}`, n]));
+    for (const cam of cams) {
+      for (const l of longs[cam.channel]) {
+        const key = `${cam.channel}:${l.start}`;
+        const n = byClip.get(key) || {ch: cam.channel, s: l.start, e: l.start + l.dauer, k: l.kategorie, rel: RELEVANT.includes(l.kategorie)};
+        byClip.set(key, {...n, lang: true, t: l.beschreibung, ...(l.besonders ? {besonders: true} : {})});
+      }
+    }
+    result.clips = [...byClip.values()].sort((a, b) => a.s - b.s);
     result.ki_bilder = st.aiUsed;
     result.ki_max = s.maxImages;
     result.ki_grenze_erreicht = !!st.budgetHit;
@@ -522,10 +541,11 @@ export function startAnalysis(deps) {
   let lastPushed = '';
   async function pushToHa(result) {
     const kurz = Object.values(result.kameras).map(k => k.zeile.replace(/^\S+\s/, '')).join(' | ');
-    const {aktualisiert, ...inhalt} = result;
+    const {clips, ...daten} = result;   // die Einordnung je Clip braucht nur die Archivseite
+    const {aktualisiert, ...inhalt} = daten;
     const key = JSON.stringify(inhalt);
     if (key === lastPushed) return;
-    await ha.call('script', HA_SCRIPT, {zustand: kurz.slice(0, 250) || 'keine Daten', daten: result});
+    await ha.call('script', HA_SCRIPT, {zustand: kurz.slice(0, 250) || 'keine Daten', daten});
     lastPushed = key;
   }
 
@@ -577,7 +597,7 @@ export function startAnalysis(deps) {
       const night = makeNight(date, s);
       const over = now >= Math.max(night.birdEnd, night.outEnd) + 300;
       const known = await loadState(date, s.maxImages);
-      if (date !== current && known.committed) continue;
+      if (date !== current && known.committed && known.result) continue;
       if (date !== current && !over) continue;
       const {st, result} = await analyzeNight(date, s, cfg, Math.min(now, Math.max(night.birdEnd, night.outEnd)));
       if (date === current && haBase && haToken) await pushToHa(result).catch(e => console.error(`HA: ${e.message}`));
