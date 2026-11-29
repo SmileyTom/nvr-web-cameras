@@ -108,6 +108,21 @@ class CameraSession {
     }
     if(cmd!==19&&cmd!==43||p.length<4)return;
     const magic=num(p,0);
+    // Frames larger than one 64 KB packet (key frames of busy or bright pictures) arrive in pieces:
+    // the first carries the headers, the rest follow as bare data. Decoding only the first piece
+    // breaks the decoder until the next key frame, which then fails the same way.
+    if(this.partial){
+      if(magic!==0x4652414e&&magic!==0x4652414d&&magic!==0x4b503250){
+        this.partial.parts.push(p);this.partial.size+=p.length;
+        if(this.partial.size>=this.partial.need){const frame=concat(...this.partial.parts);this.partial=null;this.video(frame.slice(40));}
+        return;
+      }
+      this.partial=null;
+    }
+    if(magic===0x4652414e&&p.length>=96&&num(p,40)===0x4652414d){
+      const need=40+56+num(p,52)+8;                  // packet header, frame header, data, 8 byte trailer
+      if(p.length<need&&need<4_000_000){this.partial={parts:[p],size:p.length,need};return;}
+    }
     if(magic===0x4b503250){
       if(p.length<24)return;
       const result=new DataView(p.buffer,p.byteOffset,p.byteLength).getInt32(16,true);
