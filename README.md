@@ -69,6 +69,8 @@ Im Archiv erscheinen die Ergebnisse direkt:
 
 `/cameras/#archiv&date=2026-11-28&t=1795887390&cam=nvr:3` öffnet den Tag, wählt die Kamera aus und spielt die Aufnahme zu diesem Zeitpunkt ab. `t` ist in Unix-Sekunden angegeben; fehlt es, öffnet sich nur der Tag. Der Nachtbericht in Home Assistant verlinkt so auf seine Clips.
 
+Mit `cams=` statt `cam=` zeigt das Archiv genau diese Kameras (alle anderen werden abgewählt), spielt die Aufnahme der ersten zum Zeitpunkt `t` und zoomt den Zeitstrahl auf ±15 Minuten darum, z. B. `#archiv&date=2026-11-29&t=1795970000&cams=unifi:einfahrt,unifi:hof,nvr:0,unifi:wiese,nvr:2`. So verlinken die Bewegungsmeldungen der Einfahrt.
+
 ## Tastatur im Archiv
 
 | Taste | Wirkung |

@@ -898,19 +898,29 @@ document.addEventListener('keydown', event => {
 
 // ---------- links into the archive ----------
 // #archiv&date=YYYY-MM-DD&t=<Unix-Sekunden>&cam=nvr:3 opens that day and plays the recording at that moment
-// (used by the night report in Home Assistant). The hash is reset to #archiv afterwards.
+// (used by the night report in Home Assistant). cam= adds that camera to the current selection.
+// &cams=unifi:einfahrt,nvr:0,… instead shows exactly these cameras, plays the first one's recording at t and
+// zooms the timeline to ±15 minutes around it (used by the motion notifications). The hash is reset to #archiv afterwards.
 function linkFromHash() {
   if (!location.hash.startsWith('#archiv&')) return null;
   const params = new URLSearchParams(location.hash.slice('#archiv&'.length));
   const date = params.get('date') || '';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
   const t = Number(params.get('t'));
-  const cam = params.get('cam');
-  return {date: date > today() ? today() : date, t: Number.isFinite(t) && t > 0 ? t : null, cam: allCameras.has(cam) ? cam : null};
+  const cams = (params.get('cams') || '').split(',').filter(ref => allCameras.has(ref));
+  const cam = cams[0] || params.get('cam');
+  return {date: date > today() ? today() : date, t: Number.isFinite(t) && t > 0 ? t : null,
+    cam: allCameras.has(cam) ? cam : null, only: cams.length ? cams : null};
 }
 async function openLink(link) {
   history.replaceState(null, '', '#archiv');
-  if (link.cam && !state.cameras.has(link.cam)) {
+  if (link.only) {
+    state.cameras = new Set(link.only);
+    for (const button of document.querySelectorAll('#archive-cameras [data-camera]')) {
+      button.setAttribute('aria-pressed', String(state.cameras.has(button.dataset.camera)));
+    }
+    savePrefs();
+  } else if (link.cam && !state.cameras.has(link.cam)) {
     state.cameras.add(link.cam);
     document.querySelector(`#archive-cameras [data-camera="${link.cam}"]`)?.setAttribute('aria-pressed', 'true');
     savePrefs();
@@ -924,6 +934,7 @@ async function openLink(link) {
   if (!hit) { flash('Diese Aufnahme gibt es nicht mehr', 4000); return; }
   setView('timeline');
   play(hit, Math.max(hit.start, Math.min(link.t, hit.end - 1)));
+  if (link.only) timeline.setView(link.t - 15 * 60, link.t + 15 * 60);
 }
 window.addEventListener('hashchange', () => {
   const link = linkFromHash();
