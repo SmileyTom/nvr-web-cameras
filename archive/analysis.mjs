@@ -15,8 +15,7 @@ import {spawn} from 'node:child_process';
 const CONFIG_FILE = process.env.ANALYSIS_CONFIG || '/app/analysis.json';
 const haBase = process.env.HA_BASE_URL?.replace(/\/$/, '');
 const haToken = process.env.HA_TOKEN;
-const MQTT_BASE = process.env.MQTT_BASE_TOPIC || 'nvr/nachtanalyse';
-const MQTT_DISCOVERY = process.env.MQTT_DISCOVERY_PREFIX || 'homeassistant';
+const HA_SCRIPT = process.env.HA_ANALYSIS_SCRIPT || 'nvr_nachtanalyse_uebernehmen';
 const openaiKey = process.env.OPENAI_API_KEY;
 const openaiModel = process.env.OPENAI_MODEL || 'gpt-4o-mini';
 const publicBase = (process.env.PUBLIC_BASE_URL || '').replace(/\/$/, '');
@@ -508,23 +507,17 @@ export function startAnalysis(deps) {
     return {st, night, result};
   }
 
-  // Übergabe per MQTT (Dienst mqtt.publish): braucht keinen Admin-Token und keine YAML-Konfiguration in HA.
-  // Der Sensor entsteht per MQTT-Discovery; Zustand und Attribute bleiben als retained Messages erhalten.
-  let discoverySent = false;
+  // Übergabe über das HA-Skript script.nvr_nachtanalyse_uebernehmen: Es löst ein Ereignis aus, eine Automation
+  // schreibt die Daten per MQTT in sensor.nvr_nachtanalyse. So reicht ein Token ohne Admin-Rechte
+  // (/api/states und mqtt.publish verlangen Admin). Gesendet wird nur, wenn sich etwas geändert hat.
+  let lastPushed = '';
   async function pushToHa(result) {
     const kurz = Object.values(result.kameras).map(k => k.zeile.replace(/^\S+\s/, '')).join(' | ');
-    const publish = (topic, payload) => ha.call('mqtt', 'publish',
-      {topic, payload: typeof payload === 'string' ? payload : JSON.stringify(payload), retain: true});
-    if (!discoverySent) {
-      await publish(`${MQTT_DISCOVERY}/sensor/nvr_nachtanalyse/config`, {
-        name: 'NVR Nachtanalyse', unique_id: 'nvr_nachtanalyse', default_entity_id: 'sensor.nvr_nachtanalyse',
-        icon: 'mdi:cctv', state_topic: `${MQTT_BASE}/state`, json_attributes_topic: `${MQTT_BASE}/attributes`,
-      });
-      discoverySent = true;
-      await sleep(1500);
-    }
-    await publish(`${MQTT_BASE}/attributes`, result);
-    await publish(`${MQTT_BASE}/state`, kurz.slice(0, 250) || 'keine Daten');
+    const {aktualisiert, ...inhalt} = result;
+    const key = JSON.stringify(inhalt);
+    if (key === lastPushed) return;
+    await ha.call('script', HA_SCRIPT, {zustand: kurz.slice(0, 250) || 'keine Daten', daten: result});
+    lastPushed = key;
   }
 
   async function commit(st, cfg) {   // Langzeitwerte und Kalendereintrag, einmal je Nacht
