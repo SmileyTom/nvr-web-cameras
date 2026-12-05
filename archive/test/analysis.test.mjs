@@ -92,6 +92,12 @@ test('Bildbudget: je Nistkasten 30 %, außen 20 %, Rest frei', () => {
   assert.deepEqual(_test.budgetShares(20, [1, 3]), {groups: {ch1: 6, ch3: 6, aussen: 4}, free: 4});
 });
 
+test('Gegenprüfung: Bildfolge alle 3 s rund um das geprüfte Bild, innerhalb des Clips', () => {
+  assert.deepEqual(_test.gegenFolge(0.5, 39), [0.5, 3.5, 6.5, 9.5, 12.5]);   // Clip-Anfang
+  assert.deepEqual(_test.gegenFolge(45, 49), [36, 39, 42, 45, 48]);         // Clip-Ende
+  assert.deepEqual(_test.gegenFolge(9, 10), [0.5, 3, 6, 9]);                // kurzer Clip
+});
+
 test('Nacht: Phasen und Takt', () => {
   const night = _test.makeNight('2026-12-05', S);
   assert.ok(night.birdStart < night.eveEnd && night.eveEnd < night.mornStart && night.mornStart < night.birdEnd);

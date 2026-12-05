@@ -324,8 +324,19 @@ let prepare = prepareImage;    // in Tests austauschbar (ohne ffmpeg)
 const NEST_FRAGE = 'Ist ein Vogel im Kasten (wie viele, welche Art)? Ist ein anderes Tier (z. B. Marder, Katze, Eichhörnchen, Maus) '
   + 'oder eine Pfote/Kralle im oder am Kasten zu sehen? Oder ist der Kasten leer?';
 const GEGEN_FRAGE = 'Ist auf einem der Bilder eindeutig ein anderes Tier als ein Vogel (z. B. Marder, Katze, Eichhörnchen, Maus) '
-  + 'oder eine Pfote/Kralle im oder am Kasten zu erkennen? Ein Vogel nahe an der Kamera wirkt groß und unscharf, '
+  + 'oder eine Pfote/Kralle im oder am Kasten zu erkennen? Ein Tier direkt unter der Kamera ist oft nur unscharf zu sehen: '
+  + 'Nutze die Nachbarbilder, auf denen es deutlicher ist. Ein Vogel nahe an der Kamera wirkt groß und unscharf, '
   + 'ein aufgeplusterter Vogel rund und fellartig.';
+// Bildfolge für die Gegenprüfung: alle 3 s rund um t (Sekunden ab Clip-Beginn), innerhalb des Clips, höchstens 5 Bilder
+function gegenFolge(t, dur) {
+  const lo = 0.5, hi = Math.max(lo, dur - 0.5), offs = [];
+  for (const d of [0, -3, 3, -6, 6, -9, 9, -12, 12]) {
+    const o = Math.min(hi, Math.max(lo, t + d));
+    if (!offs.some(x => Math.abs(x - o) < 1.5)) offs.push(o);
+    if (offs.length === 5) break;
+  }
+  return offs.sort((a, b) => a - b);
+}
 // Fremdtier-Befund, den die Gegenprüfung nicht bestätigt hat (false = widerlegt, null = nicht möglich).
 // Ältere Ergebnisse ohne Gegenprüfung (Feld fehlt) gelten wie bisher als Befund.
 const unbestaetigt = b => b.typ === 'fremdes_tier' && (b.bestaetigt === false || b.bestaetigt === null);
@@ -499,27 +510,26 @@ export function startAnalysis(deps) {
         + 'Eichhörnchen) oder eine Pfote/Kralle im oder am Kasten? Ist auf dem ersten und auf dem letzten Bild ein Vogel im Kasten?',
       imgs, 'nistkasten_lang', SCHEMA_NEST_LANG);
     }, group);
-    // Gegenprüfung eines Fremdtier-Befunds: eigene Frage, höhere Auflösung; bei Clips zwei bzw. drei Bilder rund um
-    // das erste Bild, beim Livebild ein neues Livebild. null = nicht möglich (Budget, KI aus, Livebild zu alt).
+    // Gegenprüfung eines Fremdtier-Befunds: eigene Frage, höhere Auflösung. Bei Clips eine Bildfolge (alle 3 s) rund um
+    // das geprüfte Bild – ein Tier direkt unter der Kamera ist oft nur ein unscharfer Ball und erst auf einem Nachbarbild
+    // erkennbar. Beim Livebild ein neues Livebild. null = nicht möglich (Budget, KI aus, Livebild zu alt).
     const gegen = async x => {
       const c = x.c, key = `F:${ch}:${x.src}:${c ? c.s : x.t}`;
       if (key in st.ai) return st.ai[key];
-      const frame = off => () => deps.grabFrame(c.raw, off, {width: 1280});
       let bilder, wann;
       if (x.src === 'live') {
         if (!realtime || now - x.t > 300) return null;   // ein späteres Livebild zeigt nicht mehr denselben Moment
         bilder = [() => deps.snapshot(ch)]; wann = `aktuelles Livebild (${clock(now)})`;
       } else {
         const dur = c.e - c.s, ende = Math.max(dur * 0.9, dur - 4);
-        bilder = x.src === 'anfang' ? [frame(0.5), frame(Math.min(3, dur / 2))]
-          : x.src === 'ende' ? [frame(Math.max(0, ende - 3)), frame(ende)]
-            : [frame(0.5), frame(dur * 0.5), frame(ende)];   // lang
-        wann = `${bilder.length} Bilder aus derselben Aufnahme (ab ${clock(c.s)})`;
+        const offs = x.src === 'lang' ? [0.5, dur * 0.25, dur * 0.5, dur * 0.75, ende] : gegenFolge(x.src === 'anfang' ? 0.5 : ende, dur);
+        bilder = offs.map(off => () => deps.grabFrame(c.raw, off, {width: 1280}));
+        wann = `Bildfolge aus EINER Aufnahme (${offs.length} Bilder in zeitlicher Reihenfolge ab ${clock(c.s)})`;
       }
       return cached(st, key, bilder.length, enabled, async () => {
         const imgs = [];
-        for (const b of bilder) imgs.push(await prepare(await b(), cam, dir, 1024, 576));
-        return ask(cam, `Innenansicht eines Vogel-Nistkastens, ${wann}. Genaue Gegenprüfung: ${GEGEN_FRAGE}`,
+        for (const b of bilder) imgs.push(await prepare(await b(), cam, dir, 768, 432));
+        return ask(cam, `Innenansicht eines Vogel-Nistkastens (Kamera oben), ${wann}. Genaue Gegenprüfung: ${GEGEN_FRAGE}`,
           imgs, 'nistkasten_gegen', SCHEMA_NEST_GEGEN, 'high');
       }, group);
     };
@@ -1076,5 +1086,5 @@ function nextDelay(night, now, s, nextDue, realtime) {
 export const _test = {
   nextDelay,
   setAsk(fn) { ask = fn; }, setPrepare(fn) { prepare = fn; }, prepareImage, maskFile, encodePng, inPolygon, sunUnix, makeNight,
-  localToUnix, setPlace(z, la, lo) { tz = z; lat = la; lon = lo; }, hoursOfDay, clock, gapsOf, budgetShares, phaseOf, nestZustand,
+  localToUnix, setPlace(z, la, lo) { tz = z; lat = la; lon = lo; }, hoursOfDay, clock, gapsOf, budgetShares, phaseOf, nestZustand, gegenFolge,
 };
