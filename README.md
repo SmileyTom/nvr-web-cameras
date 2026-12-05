@@ -81,6 +81,8 @@ Belegt oder leer gilt nur, was ein geprüftes Bild zeigt. Ungeprüfte Clips beko
 
 Einflug und fremde Tiere meldet der Dienst sofort über das HA-Skript `script.nvr_vogelhaus_ereignis` (Umgebungsvariable `HA_EVENT_SCRIPT`). Das Skript löst das Ereignis `nvr_vogelhaus` aus.
 
+Meldet eine Prüfung ein fremdes Tier, prüft die KI ein zweites Mal genauer (eigene Frage, höhere Auflösung, zwei bzw. drei Bilder aus demselben Clip oder ein neues Livebild). Sofort gemeldet wird nur ein bestätigter Befund. Ein widerlegter oder nicht prüfbarer Befund erscheint im Bericht als „unbestätigt“, mit dem Ergebnis der Gegenprüfung.
+
 **Alte Nächte neu berechnen** (nur der Kalender wird neu geschrieben): Lege `/cache/analysis/nachrechnen.json` mit `{"daten": ["2026-11-28", …]}` an. Der nächste Lauf rechnet die Nächte neu und löscht die Datei.
 
 **Tests:** `node --test archive/test/analysis.test.mjs`

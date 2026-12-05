@@ -200,7 +200,9 @@ function nestBands(box, windowEnd) {
   }
   for (const b of box.befunde || []) {
     bands.push({lane, start: b.zeit, end: b.zeit, befund: true,
-      title: b.typ === 'fremdes_tier' ? `⚠️ ${b.objekt || 'fremdes Tier'} am Kasten` : '⚠️ Kasten nachts leer'});
+      title: b.typ !== 'fremdes_tier' ? '⚠️ Kasten nachts leer' : (b.bestaetigt === false || b.bestaetigt === null)
+        ? `⚠️ unbestätigt: ${b.objekt || 'fremdes Tier'}? am Kasten (Gegenprüfung: ${b.gegenpruefung || 'nicht möglich'})`
+        : `⚠️ ${b.objekt || 'fremdes Tier'} am Kasten`});
   }
   return bands;
 }
