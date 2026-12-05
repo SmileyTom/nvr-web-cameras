@@ -41,6 +41,7 @@ export class Timeline {
     if (changed) { this.viewStart = dayStart; this.viewEnd = dayEnd; }
     this.request();
   }
+  secondsPerPixel() { return (this.viewEnd - this.viewStart) / Math.max(1, this.canvas.clientWidth - GUTTER); }
   setData(lanes, bars, bands = []) { this.lanes = lanes; this.bars = bars; this.bands = bands; this.request(); }
   setPlayhead(seconds, follow) {
     this.playhead = seconds;
@@ -178,13 +179,21 @@ export class Timeline {
     }
 
     // bands (e.g. nest box occupied): a tinted strip behind the bars of that lane
+    // (unsicher: hatched, e.g. departure not determined; befund: a warning marker, drawn after the bars)
     for (const band of this.bands) {
       const index = laneIndex.get(band.lane);
-      if (index === undefined || band.end < this.viewStart || band.start > this.viewEnd) continue;
+      if (band.befund || index === undefined || band.end < this.viewStart || band.start > this.viewEnd) continue;
       const x1 = Math.max(GUTTER, this.xOf(band.start)), x2 = Math.min(w, this.xOf(band.end));
-      const top = AXIS + index * laneH;
-      g.fillStyle = 'rgba(245,200,102,.16)'; g.fillRect(x1, top, Math.max(1, x2 - x1), laneH);
-      g.fillStyle = 'rgba(245,200,102,.75)'; g.fillRect(x1, top + laneH - 1.5, Math.max(1, x2 - x1), 1.5);
+      const top = AXIS + index * laneH, width = Math.max(1, x2 - x1);
+      if (band.unsicher) {
+        g.save(); g.beginPath(); g.rect(x1, top, width, laneH); g.clip();
+        g.strokeStyle = 'rgba(245,200,102,.45)'; g.lineWidth = 1;
+        for (let x = x1 - laneH; x < x2; x += 6) { g.beginPath(); g.moveTo(x, top + laneH); g.lineTo(x + laneH, top); g.stroke(); }
+        g.restore();
+        continue;
+      }
+      g.fillStyle = 'rgba(245,200,102,.16)'; g.fillRect(x1, top, width, laneH);
+      g.fillStyle = 'rgba(245,200,102,.75)'; g.fillRect(x1, top + laneH - 1.5, width, 1.5);
     }
 
     // bars: coverage first, events on top
@@ -203,6 +212,15 @@ export class Timeline {
           }
         }
       }
+    }
+
+    // findings of the night analysis (e.g. a marten at the nest box): a red marker across the lane
+    for (const band of this.bands) {
+      const index = laneIndex.get(band.lane);
+      if (!band.befund || index === undefined || band.start < this.viewStart || band.start > this.viewEnd) continue;
+      const x = Math.round(this.xOf(band.start)), top = AXIS + index * laneH;
+      if (x < GUTTER) continue;
+      g.fillStyle = '#ff5c5c'; g.fillRect(x - 1, top, 3, laneH); g.fillRect(x - 4, top, 9, 3);
     }
 
     // axis

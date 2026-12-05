@@ -59,10 +59,39 @@ Ohne UniFi Protect lässt du `cameras-unifi`, den Proxy `/unifi-live/` und die `
 
 `cameras-archive` kann die Bewegungsclips jeder Nacht per KI einordnen: Außenkameras nach Tier, Person, Fahrzeug oder Fehlalarm, Nistkästen nach „belegt von–bis“ und Vogelart, dazu auffällig lange Clips. Kameras, Masken und Bildbeschreibungen stehen in `archive/analysis.json` (Vorlage `analysis.example.json`). Zugang über `OPENAI_API_KEY` sowie `HA_BASE_URL`/`HA_TOKEN`; das Ergebnis geht an das HA-Skript `script.nvr_nachtanalyse_uebernehmen`. Ohne diese Angaben läuft das Archiv wie bisher.
 
+### Nistkästen: nur geprüfte Zustände
+
+Belegt oder leer gilt nur, was ein geprüftes Bild zeigt. Ungeprüfte Clips bekommen keine Einordnung.
+
+- **Dämmerung** (abends bis 150 min nach Sonnenuntergang, morgens ab 120 min vor Sonnenaufgang): Jeder Clip wird am Ende geprüft. Bei einem Wechsel wird zusätzlich der Anfang geprüft. So ergeben sich Einflug und Ausflug auf den Clip genau.
+- **Nachts bei Belegung:** Ein Livebild wird im einstellbaren Intervall geprüft, dazu jeder sehr lange Clip mit drei Bildern (u. a. auf fremde Tiere wie Marder). Kurze Clips bleiben „nicht geprüft“.
+- **Nachts ohne Belegung:** Jeder Clip wird geprüft.
+- **Bestätigung:** Ein Wechsel gilt erst nach einer zweiten Beobachtung. Eine einzelne Fehlerkennung, die die Bestätigung widerlegt, wird verworfen.
+- **Aufnahmelücken:** Lücken ab 10 min (z. B. NVR aus) werden erkannt. Betroffene Zeiten heißen dann „spätestens“.
+- **Bildbudget:** Je Nistkasten 30 %, für die Außenkameras 20 %, der Rest steht allen frei. Verbrauch und Kosten stehen im Ergebnis (`ki_bilder`, `ki_kosten_usd`). Lehnt OpenAI ab (HTTP 429), steht das in `ki_status`; geraten wird nichts.
+
+**Einstellungen (HA-Helfer):**
+
+| Helfer | Bedeutung |
+|---|---|
+| `input_number.nvr_ki_max_bilder` | Bilder je Nacht |
+| `input_number.nvr_vogelhaus_intervall_nacht` | Livebild-Intervall nachts in min (Standard 30) |
+| `input_number.nvr_vogelhaus_takt_daemmerung` | Takt in der Dämmerung in min (Standard 2) |
+| `input_number.nvr_vogelhaus_lang_minuten` | „Sehr lang“ im Nistkasten in min (Standard 3) |
+
+Einflug und fremde Tiere meldet der Dienst sofort über das HA-Skript `script.nvr_vogelhaus_ereignis` (Umgebungsvariable `HA_EVENT_SCRIPT`). Das Skript löst das Ereignis `nvr_vogelhaus` aus.
+
+**Alte Nächte neu berechnen** (nur der Kalender wird neu geschrieben): Lege `/cache/analysis/nachrechnen.json` mit `{"daten": ["2026-11-28", …]}` an. Der nächste Lauf rechnet die Nächte neu und löscht die Datei.
+
+**Tests:** `node --test archive/test/analysis.test.mjs`
+
+### Im Archiv
+
 Im Archiv erscheinen die Ergebnisse direkt:
 
 - In der Liste steht die KI-Einordnung neben jeder ausgewerteten Aufzeichnung. Tiere, Personen und Fahrzeuge zählen außerdem zu den passenden Filtern.
-- Im Zeitstrahl ist ein belegter Nistkasten gelb hinterlegt.
+- Im Zeitstrahl ist ein belegter Nistkasten bis zur letzten Bestätigung gelb hinterlegt. Ist der Ausflug nicht ermittelt, geht es schraffiert weiter.
+- Befunde wie „Marder am Kasten“ sind rote Marker im Zeitstrahl.
 - Auffällig lange Clips tragen eine orange Kappe und ein ⚠️ in Liste und Galerie.
 
 ### Direkt zu einer Aufnahme springen

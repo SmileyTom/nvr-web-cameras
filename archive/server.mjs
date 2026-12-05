@@ -663,7 +663,7 @@ if (backgroundThumbs) { setTimeout(warmThumbs, 10_000); setInterval(warmThumbs, 
 
 const analysis = startAnalysis({
   cacheDir: process.env.CACHE_DIR || '/cache', day, fromNvr, thumbKey, thumbFile,
-  hasThumb: key => thumbs.has(key), enqueueThumb, grabFrame,
+  hasThumb: key => thumbs.has(key), enqueueThumb, grabFrame, snapshot,
 });
 
 // ---------------------------------------------------------------- HTTP
