@@ -43,8 +43,8 @@ function fakeAsk(truth, log = []) {
     const _usage = {prompt_tokens: 3000 * frames.length, completion_tokens: 60};
     const ws = frames.map(f => truth(f.ch, f.t));
     if (name === 'nistkasten') {
-      const w = ws[0], tier = w === 'Marder' || w === 'Fehlalarm';
-      return {kategorie: tier ? 'anderes Tier' : w, objekt: w === 'leer' ? '' : w === 'Fehlalarm' ? 'Katze' : w,
+      const w = ws[0], tier = w === 'Marder' || w === 'Fehlalarm' || w === 'Fellball';
+      return {kategorie: tier ? 'anderes Tier' : w, objekt: w === 'leer' ? '' : w === 'Fehlalarm' || w === 'Fellball' ? 'Katze' : w,
         art: w === 'Vogel' ? 'Kohlmeise' : 'unbekannt', anzahl: w === 'Vogel' ? 1 : 0, beschreibung: w, unsicher: false, _usage};
     }
     if (name === 'nistkasten_lang') {
@@ -53,9 +53,10 @@ function fakeAsk(truth, log = []) {
       return {kategorie: marder ? 'anderes Tier' : nest(ws[2]), fremdes_tier: marder || katze, objekt: marder ? 'Marder' : katze ? 'Katze' : '',
         anfang: nest(ws[0]), ende: nest(ws[2]), art: 'Kohlmeise', anzahl: 1, beschreibung: ws.join('/'), besonders: marder || katze, _usage};
     }
-    if (name === 'nistkasten_gegen') {   // genauer Blick: nur ein echtes fremdes Tier bleibt
-      const marder = ws.includes('Marder');
-      return {fremdes_tier: marder, objekt: marder ? 'Marder' : '', beschreibung: ws.map(w => (w === 'Fehlalarm' ? 'Vogel' : w)).join('/'), _usage};
+    if (name === 'nistkasten_gegen') {   // genauer Blick: ein echtes fremdes Tier bleibt; 'Fellball' = unscharf, kein Urteil möglich
+      const marder = ws.includes('Marder'), ball = ws.every(w => w === 'Fellball');
+      return {beschreibung: ws.map(w => (w === 'Fehlalarm' ? 'Vogel' : w)).join('/'), eindeutig: !ball,
+        fremdes_tier: marder || ball, objekt: marder ? 'Marder' : ball ? 'Katze' : '', _usage};
     }
     return {kategorie: 'Sonstiges', objekt: '', anzahl: 0, beschreibung: 'Test', relevant: false, unsicher: false, vogel: false, _usage};
   };
@@ -300,7 +301,7 @@ test('Live-Nacht: Einflug sofort gemeldet, Intervall nachts, Marder gemeldet, Fe
 
 test('Live-Nacht: Fehlalarm „Katze“ von der Gegenprüfung widerlegt – kein Push, im Bericht „unbestätigt“', async t => {
   const D0 = '2026-12-09', D = '2026-12-10';
-  const clips = [[D0, '16:41:30', 60], [D0, '17:30:00', 45], [D0, '20:00:00', 45], [D, '02:13:00', 240], [D, '07:40:00', 60], [D, '07:55:00', 40]];
+  const clips = [[D0, '16:41:30', 60], [D0, '17:30:00', 45], [D0, '18:20:00', 30], [D0, '20:00:00', 45], [D, '02:13:00', 240], [D, '07:40:00', 60], [D, '07:55:00', 40]];
   const mk = d => clips.filter(c => c[0] === d).map(([dd, tt, n]) => [1, 2, at(dd, tt), at(dd, tt) + n]);
   const days = {[D0]: {nistkasten: mk(D0), abdeckung: [[at(D0, '15:00:00'), at(D, '00:00:00')]]},
     [D]: {nistkasten: mk(D), abdeckung: [[at(D, '00:00:00'), at(D, '09:30:00')]]}};
@@ -310,6 +311,7 @@ test('Live-Nacht: Fehlalarm „Katze“ von der Gegenprüfung widerlegt – kein
   _test.setAsk(fakeAsk((ch, tt) => {
     if (ch !== 1) return 'leer';
     if (katze.some(([a, b]) => tt >= a && tt <= b)) return 'Fehlalarm';
+    if (tt >= at(D0, '18:20:00') && tt <= at(D0, '18:20:30')) return 'Fellball';   // Meise direkt unter der Kamera
     return tt >= birdIn && tt < birdOut ? 'Vogel' : 'leer';
   }, log));
   const {an, ha, clockNow} = await setup(days);
@@ -334,9 +336,9 @@ test('Live-Nacht: Fehlalarm „Katze“ von der Gegenprüfung widerlegt – kein
   const vh1 = result.kameras.vogelhaus_1;
   t.diagnostic(vh1.zeile);
   const tier = vh1.befunde.filter(b => b.typ === 'fremdes_tier');
-  assert.ok(tier.length >= 2, `Befunde: ${tier.length}`);
-  assert.ok(tier.every(b => b.bestaetigt === false && b.objekt === 'Katze' && /Vogel/.test(b.gegenpruefung)));
-  assert.match(vh1.zeile, /⚠️ unbestätigt: Katze\? 17:30.*⚠️ unbestätigt: Katze\? 02:13/);
+  assert.ok(tier.length >= 3, `Befunde: ${tier.length}`);
+  assert.ok(tier.every(b => b.bestaetigt === false && b.objekt === 'Katze'));
+  assert.match(vh1.zeile, /⚠️ unbestätigt: Katze\? 17:30, ⚠️ unbestätigt: Katze\? 18:20.*⚠️ unbestätigt: Katze\? 02:13/);
   assert.equal(vh1.einflug, at(D0, '16:41:30'));
   assert.equal(vh1.ausflug, at(D, '07:41:00'));
   assert.equal(vh1.unterbrechungen, 0);
@@ -347,7 +349,7 @@ test('Live-Nacht: Fehlalarm „Katze“ von der Gegenprüfung widerlegt – kein
   assert.equal(note.k, 'unklar');
   assert.match(note.t, /^unbestätigt: Katze\? \(Gegenprüfung: Vogel/);
   assert.equal(log.filter(l => l.name === 'nistkasten_gegen' && l.frames[0].t < at(D, '08:00:00')
-    && l.frames.length > 1).length, 2, 'je Clip genau eine Gegenprüfung');
+    && l.frames.length > 1).length, 3, 'je Clip genau eine Gegenprüfung');
 
   ha.calls.length = 0;
   await quiet(() => an.commit(st, CFG, {nurKalender: true}));

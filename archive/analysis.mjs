@@ -282,12 +282,14 @@ const SCHEMA_NEST_LANG = {
   },
 };
 // Nistkasten: Gegenprüfung, wenn eine Prüfung ein fremdes Tier meldet (andere bzw. dieselben Bilder, höhere Auflösung)
+// Reihenfolge = Reihenfolge der Antwort: erst beschreiben, dann beurteilen
 const SCHEMA_NEST_GEGEN = {
-  type: 'object', additionalProperties: false, required: ['fremdes_tier', 'objekt', 'beschreibung'],
+  type: 'object', additionalProperties: false, required: ['beschreibung', 'eindeutig', 'fremdes_tier', 'objekt'],
   properties: {
-    fremdes_tier: {type: 'boolean', description: 'true nur, wenn auf einem der Bilder ein anderes Tier als ein Vogel (z. B. Marder, Katze, Eichhörnchen, Maus) oder eine Pfote/Kralle eindeutig zu erkennen ist'},
+    beschreibung: {type: 'string', description: 'Was ist zu sehen, wie deutlich? Höchstens 12 Wörter'},
+    eindeutig: {type: 'boolean', description: 'true nur, wenn das Tier auf mindestens einem Bild scharf genug für eine sichere Bestimmung ist (z. B. Kopf mit Augen, Ohren oder Schnabel/Schnauze, Pfote mit Krallen); false, wenn es nur unscharf, als Fell-/Federball oder angeschnitten zu sehen ist'},
+    fremdes_tier: {type: 'boolean', description: 'true, wenn das Tier ein anderes Tier als ein Vogel ist (z. B. Marder, Katze, Eichhörnchen, Maus) oder eine Pfote/Kralle zu sehen ist'},
     objekt: NEST_OBJEKT,
-    beschreibung: {type: 'string', description: 'Was ist zu sehen? Höchstens 12 Wörter'},
   },
 };
 const SCHEMA_AUSSEN = {
@@ -533,7 +535,8 @@ export function startAnalysis(deps) {
           imgs, 'nistkasten_gegen', SCHEMA_NEST_GEGEN, 'high');
       }, group);
     };
-    const bestaetigt = x => (x.gegen ? !!x.gegen.fremdes_tier : null);   // true | false (widerlegt) | null (nicht möglich)
+    // true | false (widerlegt oder nicht eindeutig erkennbar) | null (nicht möglich)
+    const bestaetigt = x => (x.gegen ? !!x.gegen.fremdes_tier && x.gegen.eindeutig !== false : null);
 
     // 1. Prüfungen in zeitlicher Reihenfolge; ob ein Clip nachts geprüft wird, hängt vom letzten Zustand ab
     const readings = [], auffaellig = [];
