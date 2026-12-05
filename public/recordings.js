@@ -175,13 +175,36 @@ async function loadAnalysis(day) {
   for (const result of results) {
     if (result.status !== 'fulfilled') continue;
     for (const clip of result.value.clips || []) clips.set(`${clip.ch}-${clip.s}`, clip);
+    const windowEnd = result.value.fenster_vogelhaus?.[1] ?? null;
     for (const box of Object.values(result.value.kameras || {})) {
-      if (box.typ === 'vogelhaus' && box.belegt && box.kanal != null) {
-        bands.push({lane: `nvr:${box.kanal}`, start: box.einflug, end: box.ausflug || Date.now() / 1000, title: box.art || 'Vogel'});
-      }
+      if (box.typ === 'vogelhaus' && box.kanal != null) bands.push(...nestBands(box, windowEnd));
     }
   }
   return {clips, bands};
+}
+// Nest box occupancy only from checked states: solid up to the last confirmation; if the departure was not
+// determined, hatched from there to the end of the observation window (or now). Findings (e.g. a marten) as markers.
+function nestBands(box, windowEnd) {
+  const lane = `nvr:${box.kanal}`, title = box.art || 'Vogel', now = Date.now() / 1000;
+  const periods = box.perioden   // older results: one period from einflug/ausflug
+    || (box.belegt && box.einflug ? [{von: box.einflug, bis: box.ausflug, letzte: box.ausflug || box.einflug}] : []);
+  const bands = [];
+  for (const p of periods) {
+    const solidEnd = p.bis ?? p.letzte ?? p.von;
+    const notes = [p.von_unsicher ? `Einflug spätestens ${timeOf(p.von)}` : '', p.bis_unsicher ? `Ausflug spätestens ${timeOf(p.bis)}` : ''].filter(Boolean);
+    bands.push({lane, start: p.von, end: Math.max(solidEnd, p.von + 60), title: [title, ...notes].join(', ')});
+    if (p.bis == null) {
+      const end = Math.min(now, windowEnd ?? now);
+      if (end > solidEnd) bands.push({lane, start: solidEnd, end, unsicher: true, title: `${title}, zuletzt bestätigt ${timeOf(solidEnd)}`});
+    }
+  }
+  for (const b of box.befunde || []) {
+    bands.push({lane, start: b.zeit, end: b.zeit, befund: true,
+      title: b.typ !== 'fremdes_tier' ? '⚠️ Kasten nachts leer' : (b.bestaetigt === false || b.bestaetigt === null)
+        ? `⚠️ unbestätigt: ${b.objekt || 'fremdes Tier'}? am Kasten (Gegenprüfung: ${b.gegenpruefung || 'nicht möglich'})`
+        : `⚠️ ${b.objekt || 'fremdes Tier'} am Kasten`});
+  }
+  return bands;
 }
 async function loadNvr(day) {
   if (!cfg.nvr?.cameras?.length) return {items: [], bands: []};
@@ -195,7 +218,7 @@ async function loadNvr(day) {
     const kinds = [ai && AI_KINDS[ai.k] && base === 'motion' ? AI_KINDS[ai.k] : base];
     return {
       ...item, source: 'nvr', id: `nvr-${item.channel}-${item.start}-${item.type}`, kinds, kind: kinds[0], ai,
-      label: ai ? `${KIND_NAMES[kinds[0]]} · KI: ${ai.t || ai.k}${ai.lang ? ' · ⚠️ auffällig lang' : ''}` : undefined,
+      label: ai ? `${KIND_NAMES[kinds[0]]} · KI: ${ai.t || ai.k}${ai.lang ? ' · ⚠️ auffällig lang' : ai.besonders ? ' · ⚠️' : ''}` : undefined,
       thumbUrl: item.thumb ? `${NVR_API}/thumb?${new URLSearchParams({channel: item.channel, start: item.start, end: item.end, type: item.type})}` : '',
     };
   });
@@ -268,7 +291,7 @@ function updateTimeline() {
   // continuous recordings are always shown (grey): they tell where there is something to watch
   state.bars = state.items
     .filter(item => state.cameras.has(item.camera) && (item.kind === 'continuous' || item.kinds.some(kind => state.kinds.has(kind))))
-    .map(item => ({lane: item.camera, start: item.start, end: item.end, kind: item.kind, coverage: item.kind === 'continuous', mark: !!item.ai?.lang, item}));
+    .map(item => ({lane: item.camera, start: item.start, end: item.end, kind: item.kind, coverage: item.kind === 'continuous', mark: !!(item.ai?.lang || item.ai?.besonders), item}));
   timeline.setData(lanes, state.bars, state.bands.filter(band => state.cameras.has(band.lane)));
 }
 setInterval(() => { if (state.day === today()) timeline.setDay(...dayBounds(state.day), Date.now() / 1000); }, 30_000);
@@ -297,8 +320,11 @@ function hoverMoment(point) {
   const cam = allCameras.get(point.lane);
   const parts = [`${cam?.icon ?? ''} ${cam?.name ?? ''}`.trim(), timeOf(point.time)];
   if (hit) parts.push(kindLabel(hit.item));
-  const band = state.bands.find(b => b.lane === point.lane && b.start <= point.time && b.end >= point.time);
-  if (band && !hit) parts.push(`🐦 belegt (${band.title})`);
+  const own = state.bands.filter(b => b.lane === point.lane);
+  const finding = own.find(b => b.befund && Math.abs(b.start - point.time) <= timeline.secondsPerPixel() * 6);
+  const band = own.find(b => !b.befund && b.start <= point.time && b.end >= point.time);
+  if (finding) parts.push(`${finding.title} ${timeOf(finding.start)}`);
+  if (band && !hit) parts.push(band.unsicher ? `🐦 ${band.title}` : `🐦 belegt (${band.title})`);
   tip.replaceChildren();
   if (hit?.item.thumbUrl) { const image = document.createElement('img'); image.src = hit.item.thumbUrl; image.alt = ''; tip.append(image); }
   const text = document.createElement('span'); text.textContent = parts.join(' · '); tip.append(text);
