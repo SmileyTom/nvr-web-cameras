@@ -15,6 +15,9 @@ window.CAMERAS_CONFIG = {
   // UniFi Protect cameras; the keys must match UNIFI_CAMERAS of the cameras-unifi service
   unifi: [
     { key: 'haustuer', name: 'Haustür', icon: '🚪' },
+    // PTZ camera: presets are the positions saved in the Protect app. Slots count from 0 (the app shows
+    // them from 1), -1 is the home position. Allow the same slots in UNIFI_PTZ_PRESETS of cameras-unifi.
+    // { key: 'hof', name: 'Hof', icon: '🏡', presets: [{ slot: 0, label: 'Tor' }, { slot: 1, label: 'Garten' }] },
   ],
   order: ['nvr:0', 'unifi:haustuer', 'nvr:1'],
   defaultNvrChannels: 'all',

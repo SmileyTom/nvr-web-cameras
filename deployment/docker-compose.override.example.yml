@@ -33,6 +33,8 @@ services:
       HA_TOKEN: ${HA_TOKEN}                # long-lived access token, from the .env file
       # key=Protect camera id; the keys must match the "unifi" entries of public/config.js
       UNIFI_CAMERAS: haustuer=0123456789abcdef01234567
+      # optional, PTZ cameras: preset slots the web UI may move to (slots count from 0)
+      # UNIFI_PTZ_PRESETS: hof=0|1|2
 
 volumes:
   cameras-archive-cache:

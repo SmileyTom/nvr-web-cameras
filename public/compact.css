@@ -23,3 +23,33 @@
 @media(max-width:1100px){.camera-grid[data-count="5"],.camera-grid[data-count="6"],.camera-grid[data-count="7"],.camera-grid[data-count="8"]{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:720px){.camera-grid[data-count="5"],.camera-grid[data-count="6"],.camera-grid[data-count="7"],.camera-grid[data-count="8"]{grid-template-columns:1fr}}
 @media(max-width:720px){.shell{padding:8px}.camera-switches button{min-height:42px;padding:4px 8px;font-size:12px}.camera-switches .toggle-all{width:42px;padding:0}.camera-card header{padding:5px 8px 7px}.camera-name{font-size:14px}}
+/* PTZ positions (unifi.js): a row along the bottom of a single tile, a small button with a pop-up in a grid */
+.ptz{position:absolute;z-index:3;inset:auto 0 0;display:flex;align-items:flex-end;gap:8px;padding:10px;pointer-events:none}
+.picture-wrap:not(.has-image)~.ptz{display:none}
+.ptz button{pointer-events:auto;cursor:pointer;border:1px solid #ffffff2e;color:#fff;background:rgba(22,19,34,.58);-webkit-backdrop-filter:blur(12px) saturate(1.4);backdrop-filter:blur(12px) saturate(1.4);font:600 13px system-ui,sans-serif;transition:background .15s,border-color .15s,transform .1s,opacity .15s}
+.ptz button:hover{background:rgba(48,40,62,.78)}
+.ptz button:active{transform:scale(.96)}
+.ptz button:focus-visible{outline:2px solid #f5c866;outline-offset:2px}
+.ptz-toggle{order:-1;flex:none;display:grid;place-items:center;width:36px;height:36px;padding:0;border-radius:50%}
+.ptz-toggle svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
+.ptz-toggle svg .dot{fill:currentColor;stroke:none}
+.ptz-toggle[aria-expanded="true"]{background:#f5c866;border-color:#f5c866;color:#1b1727}
+.ptz-list{display:none;flex-wrap:wrap;gap:6px;min-width:0;max-height:calc(100% - 4px);overflow:auto;pointer-events:auto;scrollbar-width:none}
+.ptz-list::-webkit-scrollbar{display:none}
+.camera-card[data-ptz-open] .ptz{top:0;background:linear-gradient(to top,rgba(8,9,14,.72),rgba(8,9,14,.25) 70%,transparent)}
+.camera-card[data-ptz-open] .ptz-list{display:flex;animation:ptz-in .16s ease-out}
+.ptz-chip{min-height:32px;padding:0 13px;border-radius:999px;white-space:nowrap}
+.ptz-chip[aria-pressed="true"]{background:rgba(245,200,102,.92);border-color:#f5c866;color:#1b1727}
+.ptz-chip[data-state="pending"]{opacity:.75;animation:ptz-pulse .9s ease-in-out infinite}
+.ptz-chip[data-state="error"]{background:rgba(190,52,48,.85);border-color:#ff8f88;animation:ptz-shake .3s}
+@keyframes ptz-in{from{opacity:0;transform:translateY(6px)}}
+@keyframes ptz-pulse{50%{opacity:.4}}
+@keyframes ptz-shake{25%{transform:translateX(-3px)}75%{transform:translateX(3px)}}
+/* one camera alone: positions always at hand, no button needed */
+.camera-grid[data-count="1"] .ptz{top:auto;bottom:var(--ptz-lift,0px);padding:28px 12px 12px;background:linear-gradient(to top,rgba(8,9,14,.6),transparent);transition:opacity .25s}
+.camera-grid[data-count="1"] .ptz-toggle{display:none}
+.camera-grid[data-count="1"] .ptz-list{display:flex;flex-wrap:nowrap;overflow-x:auto;scroll-snap-type:x proximity;animation:none}
+.camera-grid[data-count="1"] .ptz-chip{scroll-snap-align:start;flex:none}
+@media(hover:hover) and (pointer:fine){.camera-grid[data-count="1"] .camera-card:not(:hover) .ptz:not(:focus-within){opacity:0}}
+@media(pointer:coarse){.ptz-chip{min-height:40px;padding:0 15px;font-size:14px}.ptz-toggle{width:42px;height:42px}}
+@media(prefers-reduced-motion:reduce){.ptz *,.ptz{animation:none!important;transition:none!important}}

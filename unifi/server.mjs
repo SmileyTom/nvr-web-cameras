@@ -1,5 +1,6 @@
 // UniFi Protect service:
 //   GET /live?camera=key&quality=…           live picture (Protect integration API → RTSPS → ffmpeg → MP4)
+//   POST /ptz?camera=key&slot=n              move a PTZ camera to one of its allowed presets (UNIFI_PTZ_PRESETS)
 //   GET /api/day?date=YYYY-MM-DD             archive events of one day (via Home Assistant), real Unix seconds
 //   GET /thumb?event=…                       preview image of an event (via Home Assistant)
 //   GET /play?camera=key&start=…&end=…       archive video, converted to H.264 MP4 (via Home Assistant)
@@ -20,6 +21,11 @@ const cameras = new Map((process.env.UNIFI_CAMERAS || '')
   .split(',').map(pair => pair.trim().split('=').map(v => v.trim())).filter(([k, v]) => k && v));
 if (!cameras.size) console.warn('UNIFI_CAMERAS is empty – no UniFi Protect camera can be streamed');
 if (!haBase || !haToken) console.warn('HA_BASE_URL/HA_TOKEN missing – no UniFi archive');
+// UNIFI_PTZ_PRESETS="key=0|1|2,key2=0|3" – the preset slots the web UI may move each PTZ camera to.
+// Slots count from 0 (the Protect app shows them from 1); -1 is the camera's home position.
+const ptzPresets = new Map((process.env.UNIFI_PTZ_PRESETS || '')
+  .split(',').map(pair => pair.trim().split('=').map(v => v.trim())).filter(([k, v]) => cameras.has(k) && v)
+  .map(([k, v]) => [k, new Set(v.split('|').map(slot => slot.trim()).filter(slot => /^(-1|\d{1,3})$/.test(slot)).map(Number))]));
 let active = 0;
 
 // ================================================================ live
@@ -79,7 +85,8 @@ async function codecOf(source) {
 function probeCodec(source) {
   return new Promise(resolve => {
     const probe = spawn('ffprobe', [
-      '-v', 'error', '-rtsp_transport', 'tcp', '-select_streams', 'v:0',
+      // the console's RTSPS certificate is self-signed; newer ffmpeg versions verify it unless told otherwise
+      '-v', 'error', '-tls_verify', '0', '-rtsp_transport', 'tcp', '-select_streams', 'v:0',
       '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', source,
     ], {stdio: ['ignore', 'pipe', 'ignore']});
     let output = '';
@@ -122,7 +129,7 @@ async function live(url, response) {
         '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-g', '30'];
   const ffmpeg = spawn('ffmpeg', [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
-    '-rtsp_transport', 'tcp', '-i', source,
+    '-tls_verify', '0', '-rtsp_transport', 'tcp', '-i', source,
     '-an', ...encode,
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1',
   ], {stdio: ['ignore', 'pipe', 'pipe']});
@@ -359,6 +366,46 @@ async function play(url, response) {
   }
 }
 
+// ================================================================ PTZ
+// The integration API only knows presets (and patrols): there is no call for free movement or zoom.
+function gotoPreset(id, slot) {
+  return new Promise((resolve, reject) => {
+    if (!protectBase || !protectKey) return reject(new Error('UniFi-Protect-Zugang fehlt'));
+    const request = https.request(new URL(`${protectBase}/proxy/protect/integration/v1/cameras/${id}/ptz/goto/${slot}`), {
+      method: 'POST',
+      headers: {'X-API-Key': protectKey, Accept: 'application/json', 'Content-Length': 0},
+      rejectUnauthorized: false,
+      timeout: 6000,
+    }, response => {
+      response.resume();
+      if (response.statusCode >= 200 && response.statusCode < 300) resolve();
+      else reject(new Error(`UniFi HTTP ${response.statusCode}`));
+    });
+    request.on('timeout', () => request.destroy(new Error('UniFi-Zeitüberschreitung')));
+    request.on('error', reject);
+    request.end();
+  });
+}
+
+async function ptz(request, url, response) {
+  // Only the page itself may move a camera: a request sent by another website carries that site's Origin.
+  const origin = request.headers.origin;
+  if (origin) {
+    const own = String(request.headers['x-forwarded-host'] || request.headers.host || '').split(',')[0].trim();
+    let host = null;
+    try { host = new URL(origin).host; } catch { /* not an address */ }
+    if (!host || host !== own) return sendJson(response, 403, {error: 'Fremde Herkunft'});
+  }
+  const key = url.searchParams.get('camera');
+  const slot = Number(url.searchParams.get('slot'));
+  const allowed = ptzPresets.get(key);
+  if (!allowed || !/^(-1|\d{1,3})$/.test(url.searchParams.get('slot') || '') || !allowed.has(slot)) {
+    return sendJson(response, 404, {error: 'Unbekannte Kamera oder Position'});
+  }
+  try { await gotoPreset(cameras.get(key), slot); return sendJson(response, 200, {ok: true}); }
+  catch (error) { console.error(`UniFi-PTZ ${key}/${slot}: ${error.message}`); return sendJson(response, 502, {error: 'Kamera nicht erreichbar'}); }
+}
+
 // ================================================================ HTTP
 function sendJson(response, status, value) {
   response.writeHead(status, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'});
@@ -367,6 +414,11 @@ function sendJson(response, status, value) {
 
 http.createServer(async (request, response) => {
   const url = new URL(request.url, 'http://localhost');
+  if (url.pathname === '/ptz') {
+    if (request.method !== 'POST') { response.writeHead(405, {Allow: 'POST'}); response.end(); return; }
+    request.resume();
+    return ptz(request, url, response);
+  }
   if (request.method !== 'GET') { response.writeHead(405); response.end(); return; }
   if (url.pathname === '/health') { response.writeHead(200, {'Content-Type': 'text/plain'}); response.end('ok'); return; }
   if (url.pathname === '/live') return live(url, response);
