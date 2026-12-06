@@ -2,6 +2,11 @@ import {setStream, clearStream} from './stream.js';
 
 const cameras = Object.fromEntries((window.CAMERAS_CONFIG.unifi || []).map(c => [c.key, c.name]));
 const grid = document.querySelector('#grid');
+// PTZ positions per camera (config.js: presets) and the one last chosen on this page
+const presets = Object.fromEntries((window.CAMERAS_CONFIG.unifi || [])
+  .map(c => [c.key, (Array.isArray(c.presets) ? c.presets : []).filter(p => Number.isInteger(p?.slot) && p.label)]));
+const lastPreset = new Map();
+const PTZ_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.6" class="dot"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22"/></svg>';
 const buttons = [...document.querySelectorAll('[data-unifi]')];
 // Same default view for every visitor (CAMERAS_CONFIG.defaultUnifi, 'all' or left out: every camera);
 // manual changes last until the page reloads.
@@ -27,6 +32,7 @@ function cardFor(id) {
   video.setAttribute('aria-label', `Livebild ${cameras[id]}`);
   const overlay = document.createElement('div'); overlay.className = 'overlay'; overlay.textContent = 'Warte auf Verbindung …';
   picture.append(video, overlay); card.append(header, picture);
+  if (presets[id]?.length) card.append(ptzFor(id, card));
   video.addEventListener('playing', () => { card.dataset.state = 'live'; status.textContent = 'Live'; picture.classList.add('has-image'); card.retries = 0; });
   video.addEventListener('waiting', () => { card.dataset.state = 'waiting'; status.textContent = 'Lade …'; });
   video.addEventListener('error', () => {
@@ -49,6 +55,72 @@ function cardFor(id) {
     else if (!video.hasAttribute('src') && selected.has(id) && !paused()) { event.stopPropagation(); card.retries = 0; start(card, id, card.dataset.quality || 'compact'); }
   });
   return card;
+}
+
+// Preset positions of a PTZ camera. A single large tile shows them as a row along the bottom edge;
+// in a grid of several tiles they sit behind one small button so the pictures stay clear.
+function ptzFor(id, card) {
+  const box = document.createElement('div'); box.className = 'ptz';
+  const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'ptz-toggle';
+  toggle.innerHTML = PTZ_ICON; toggle.title = 'Kameraposition wählen';
+  toggle.setAttribute('aria-label', `Kameraposition ${cameras[id]} wählen`); toggle.setAttribute('aria-expanded', 'false');
+  const list = document.createElement('div'); list.className = 'ptz-list';
+  list.setAttribute('role', 'group'); list.setAttribute('aria-label', `Positionen ${cameras[id]}`);
+  for (const preset of presets[id]) {
+    const chip = document.createElement('button'); chip.type = 'button'; chip.className = 'ptz-chip';
+    chip.textContent = preset.label; chip.dataset.slot = preset.slot;
+    chip.setAttribute('aria-pressed', String(lastPreset.get(id) === preset.slot));
+    chip.addEventListener('click', () => gotoPreset(id, preset.slot, chip, list));
+    list.append(chip);
+  }
+  toggle.addEventListener('click', () => {
+    const open = !('ptzOpen' in card.dataset);
+    closePtz();
+    if (open) { card.dataset.ptzOpen = ''; toggle.setAttribute('aria-expanded', 'true'); }
+  });
+  // a tap on the controls must not also show this camera alone (all.js)
+  box.addEventListener('click', event => event.stopPropagation());
+  box.append(list, toggle);
+  return box;
+}
+
+function closePtz() {
+  for (const open of grid.querySelectorAll('[data-ptz-open]')) {
+    delete open.dataset.ptzOpen;
+    open.querySelector('.ptz-toggle')?.setAttribute('aria-expanded', 'false');
+  }
+}
+document.addEventListener('click', event => { if (!event.target.closest?.('.ptz')) closePtz(); }, true);
+// A single tile can be taller than the window: keep its row of positions on screen instead of below the fold.
+function placePtz() {
+  for (const card of cards.values()) {
+    if (!card.querySelector('.ptz')) continue;
+    const box = card.getBoundingClientRect();
+    const lift = grid.dataset.count === '1' ? Math.max(0, Math.min(box.bottom - window.innerHeight, box.height - 90)) : 0;
+    card.style.setProperty('--ptz-lift', `${Math.round(lift)}px`);
+  }
+}
+window.addEventListener('scroll', placePtz, {passive: true});
+window.addEventListener('resize', placePtz);
+new ResizeObserver(placePtz).observe(grid);
+document.addEventListener('keydown', event => { if (event.key === 'Escape') closePtz(); });
+
+async function gotoPreset(id, slot, chip, list) {
+  if (chip.dataset.state === 'pending') return;
+  chip.dataset.state = 'pending';
+  let ok = false;
+  try {
+    const response = await fetch(`/unifi-live/ptz?camera=${encodeURIComponent(id)}&slot=${slot}`, {method: 'POST', signal: AbortSignal.timeout(10000)});
+    ok = response.ok;
+  } catch { /* shown as an error below */ }
+  if (ok) {
+    lastPreset.set(id, slot);
+    for (const other of list.children) other.setAttribute('aria-pressed', String(other === chip));
+    delete chip.dataset.state;
+  } else {
+    chip.dataset.state = 'error';
+    setTimeout(() => { if (chip.dataset.state === 'error') delete chip.dataset.state; }, 2500);
+  }
 }
 
 function start(card, id, quality) {
@@ -85,6 +157,7 @@ function render() {
     } else if (card) { stop(card); card.remove(); cards.delete(id); }
   }
   updateCount();
+  placePtz();
 }
 
 function scheduleRender() {
