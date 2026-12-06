@@ -85,7 +85,8 @@ async function codecOf(source) {
 function probeCodec(source) {
   return new Promise(resolve => {
     const probe = spawn('ffprobe', [
-      '-v', 'error', '-rtsp_transport', 'tcp', '-select_streams', 'v:0',
+      // the console's RTSPS certificate is self-signed; newer ffmpeg versions verify it unless told otherwise
+      '-v', 'error', '-tls_verify', '0', '-rtsp_transport', 'tcp', '-select_streams', 'v:0',
       '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', source,
     ], {stdio: ['ignore', 'pipe', 'ignore']});
     let output = '';
@@ -128,7 +129,7 @@ async function live(url, response) {
         '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-g', '30'];
   const ffmpeg = spawn('ffmpeg', [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
-    '-rtsp_transport', 'tcp', '-i', source,
+    '-tls_verify', '0', '-rtsp_transport', 'tcp', '-i', source,
     '-an', ...encode,
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1',
   ], {stdio: ['ignore', 'pipe', 'pipe']});
