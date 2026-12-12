@@ -373,7 +373,7 @@ test('Live-Nacht: Fehlalarm „Katze“ von der Gegenprüfung widerlegt – kein
 });
 
 // ------------------------------------------------------------------ echte Nacht 12.12. (VH1), alle KI-Antworten aus dem Zwischenspeicher
-test('12.12. (echt): „leer“ mitten im Clip ist Fehlmessung, nicht bestätigter Verdacht nur Hinweis, Art „Meise“', async t => {
+test('12.12. (echt): „leer“ im Clip bzw. ohne Bewegung ist Fehlmessung, nicht bestätigter Verdacht nur Hinweis, Art „Meise“', async t => {
   const fx = JSON.parse(await fs.readFile(new URL('./fixtures/nacht-2026-12-12-vh1.json', import.meta.url), 'utf8'));
   const neu = [];
   _test.setAsk(async (cam, text) => { neu.push(text.slice(0, 90)); return {}; });   // nichts erfinden: ohne Antwort kein Zustand
@@ -388,19 +388,55 @@ test('12.12. (echt): „leer“ mitten im Clip ist Fehlmessung, nicht bestätigt
   // Livebild 04:51:28 „leer“ lag im Clip 04:51:11–04:52:09, dessen Anfangs- und Endbild den Vogel zeigen
   assert.equal(vh1.befunde.some(b => b.typ === 'nachts_leer'), false, 'kein „nachts leer“');
   assert.equal(clock(vh1.einflug), '16:52');
-  // Morgens zeigen zwei Livebilder hintereinander „leer“ (06:55, 06:56), erst der Clip 06:59 wieder den Vogel:
-  // das bleibt eine Unterbrechung; die Belegung der Nacht endet dort „spätestens“
-  assert.deepEqual(vh1.perioden.map(p => [clock(p.von), p.bis && clock(p.bis)]), [['16:52', '06:55'], ['06:59', '07:46']]);
-  assert.equal(vh1.ausflug_unsicher, true);
+  // Morgens zeigen Livebilder 06:53, 06:55 und 06:56 „leer“ – zwischen 06:38 und 06:59 gab es aber keine einzige
+  // Bewegungsaufnahme: ohne Bewegung kein Ausflug. Ausgeflogen ist der Vogel im Clip 07:46.
+  assert.deepEqual(vh1.perioden.map(p => [clock(p.von), p.bis && clock(p.bis)]), [['16:52', '07:46']]);
+  assert.equal(vh1.unterbrechungen, 0);
+  assert.equal(vh1.ausflug_unsicher, false);
   assert.equal(vh1.art, 'Meise');
   assert.deepEqual(vh1.befunde.map(b => [b.typ, clock(b.zeit), b.bestaetigt]),
     [['fremdes_tier', '04:21', false], ['fremdes_tier', '07:38', false]]);
   assert.ok(!vh1.zeile.includes('⚠️'), vh1.zeile);
-  assert.match(vh1.zeile, /bis spätestens 06:55 \(Meise, 2 Vögel\).* · 2× Verdacht nicht bestätigt \(04:21, 07:38\)$/);
+  assert.match(vh1.zeile, / bis 07:46 \(Meise, 2 Vögel\).* · 2× Verdacht nicht bestätigt \(04:21, 07:38\)$/);
 
   await quiet(() => an.commit(st, cfg, {nurKalender: true}));
   const cal = ha.calls.find(c => c.service === 'create_event');
   assert.equal(cal.data.summary, '🐦 Vogelhaus 1: Meise (2 Vögel)');
   assert.match(cal.data.description, /^Art: Meise$/m);
   assert.match(cal.data.description, /^• 04:21: nicht bestätigt: unbekannt\? am Kasten – Pfote eines Tieres im Kasten · Gegenprüfung: Vogel/m);
+});
+
+// ------------------------------------------------------------------ Ohne Bewegung kein Ausflug (synthetisch)
+test('„leer“ auf Livebildern zählt nur, wenn seit dem letzten Vogel eine Bewegungsaufnahme lag', async t => {
+  const D0 = '2026-12-09', D = '2026-12-10';
+  const birdIn = at(D0, '16:42:00'), birdOut = at(D, '07:40:30');
+  const live = [[at(D0, '21:32:00'), 'intervall', 'Vogel'], [at(D0, '22:02:00'), 'intervall', 'leer'], [at(D0, '22:03:00'), 'bestaetigung', 'leer']];
+  async function nacht(nachtClips, truth) {
+    const mk = d => nachtClips.filter(c => c[0] === d).map(([dd, tt, n]) => [1, 2, at(dd, tt), at(dd, tt) + n]);
+    const days = {[D0]: {nistkasten: mk(D0), abdeckung: [[at(D0, '15:00:00'), at(D, '00:00:00')]]},
+      [D]: {nistkasten: mk(D), abdeckung: [[at(D, '00:00:00'), at(D, '09:30:00')]]}};
+    _test.setAsk(fakeAsk(truth));
+    const {an, cacheDir} = await setup(days);
+    const state = {date: D, version: 4, aiUsed: 0, committed: false, result: null, events: {},
+      nest: {1: {live: live.map(([tt, zweck]) => ({t: tt, key: `S:1:${tt}`, zweck}))}},
+      ai: Object.fromEntries(live.map(([tt, , k]) => [`S:1:${tt}`, {kategorie: k, objekt: '', art: k === 'Vogel' ? 'Blaumeise' : '', anzahl: k === 'Vogel' ? 1 : 0, beschreibung: k}]))};
+    await fs.writeFile(path.join(cacheDir, 'analysis', `${D}.json`), JSON.stringify(state));
+    const night = _test.makeNight(D, S);
+    const {result} = await quiet(() => an.analyzeNight(D, S, {...CFG, cameras: {1: CFG.cameras[1]}}, night.birdEnd + 600));
+    return result.kameras.vogelhaus_1;
+  }
+  // a) keine Bewegung zwischen 21:32 (Vogel) und 22:02/22:03 („leer“): Fehlmessung, durchgehend belegt
+  const a = await nacht([[D0, '16:41:30', 60], [D, '07:40:00', 60]], (ch, tt) => (tt >= birdIn && tt < birdOut ? 'Vogel' : 'leer'));
+  t.diagnostic(`ohne Bewegung: ${a.zeile}`);
+  assert.equal(a.unterbrechungen, 0);
+  assert.equal(a.befunde.length, 0);
+  assert.equal(a.ausflug, at(D, '07:41:00'));
+  assert.equal(a.ausflug_unsicher, false, 'Ausflug im Clip 07:40 (Anfangsbild geprüft)');
+  // b) Clip 21:55 (nachts bei Belegung nicht geprüft) liegt dazwischen: „leer“ zählt, nachts leer 22:02, Rückkehr 22:17
+  const weg = [at(D0, '21:55:20'), at(D0, '22:17:10')];
+  const b = await nacht([[D0, '16:41:30', 60], [D0, '21:55:00', 45], [D0, '22:17:00', 50], [D, '07:40:00', 60]],
+    (ch, tt) => (tt >= birdIn && tt < birdOut && !(tt >= weg[0] && tt < weg[1]) ? 'Vogel' : 'leer'));
+  t.diagnostic(`mit Bewegung: ${b.zeile}`);
+  assert.equal(b.unterbrechungen, 1);
+  assert.deepEqual(b.befunde.map(x => [x.typ, clock(x.zeit)]), [['nachts_leer', '22:02']]);
 });

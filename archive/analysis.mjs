@@ -546,10 +546,18 @@ export function startAnalysis(deps) {
     // true | false (widerlegt oder nicht eindeutig erkennbar) | null (nicht möglich)
     const bestaetigt = x => (x.gegen ? !!x.gegen.fremdes_tier && x.gegen.eindeutig !== false : null);
 
+    // Ohne Bewegung kein Ausflug: frühester Zeitpunkt ab a, zu dem eine Bewegungsaufnahme läuft oder eine Aufnahmelücke
+    // beginnt (dann ist nichts auszuschließen). Ein „leer“ vor diesem Zeitpunkt zeigt nur, dass der Vogel nicht erkannt wurde.
+    const bewegtAb = a => Math.min(Infinity, ...own.filter(c => c.e >= a).map(c => c.s), ...gaps.filter(([, g1]) => g1 > a).map(([g0]) => g0));
+
     // 1. Prüfungen in zeitlicher Reihenfolge; ob ein Clip nachts geprüft wird, hängt vom letzten Zustand ab
     const readings = [], auffaellig = [];
-    let last = null, ungeprueft = 0;
-    const add = x => { x.z = nestZustand(x.r, x.src); x.obs = x.c ? `c${x.c.s}` : `l${x.t}`; readings.push(x); if (x.z) last = x.z; };
+    let last = null, ungeprueft = 0, lastBelegtT = null;
+    const add = x => {
+      x.z = nestZustand(x.r, x.src); x.obs = x.c ? `c${x.c.s}` : `l${x.t}`; readings.push(x);
+      if (x.z) last = x.z;
+      if (x.z === 'belegt') lastBelegtT = Math.max(lastBelegtT ?? x.t, x.t);
+    };
     const lives = nest.live.filter(l => l.t >= night.birdStart && l.t < night.birdEnd);
     const items = [...own.map(c => ({t: c.e, c})), ...lives.map(l => ({t: l.t, live: l}))].sort((a, b) => a.t - b.t);
     for (const it of items) {
@@ -568,8 +576,10 @@ export function startAnalysis(deps) {
       const before = last;
       const r = await checkEnd(c);
       const z = nestZustand(r, 'ende');
-      // Wechsel (oder erster Vogel): zusätzlich den Clip-Anfang prüfen – geschah es in diesem Clip?
-      if (z && (before === null ? z === 'belegt' : z !== before)) add({t: c.s, src: 'anfang', c, r: await checkStart(c)});
+      // Wechsel (oder erster Vogel): zusätzlich den Clip-Anfang prüfen – geschah es in diesem Clip? Ebenso beim ersten
+      // Clip nach dem letzten Vogel, wenn dazwischen nur „leer“ ohne Bewegung lag (dann ist hier der Ausflug).
+      const ersteBewegung = z === 'leer' && before === 'leer' && lastBelegtT !== null && bewegtAb(lastBelegtT) >= c.s;
+      if (z && (before === null ? z === 'belegt' : z !== before || ersteBewegung)) add({t: c.s, src: 'anfang', c, r: await checkStart(c)});
       add({t: c.e, src: 'ende', c, r});
     }
 
@@ -582,6 +592,8 @@ export function startAnalysis(deps) {
       const info = readings.filter(x => x.z);
       const lastInfo = info.at(-1), lastLive = lives.at(-1);
       const lastAny = Math.max(lastInfo?.t || 0, lastLive?.t || 0);
+      const lastBelegt = info.findLast(x => x.z === 'belegt');
+      const unbewegt = lastInfo?.z === 'leer' && !!lastBelegt && lastInfo.t < bewegtAb(lastBelegt.t);   // „leer“ zählt nicht (3.)
       const phase = phaseOf(night, now);
       let due = null, zweck = null;
       if (!lastInfo) {
@@ -594,7 +606,7 @@ export function startAnalysis(deps) {
         const wechsel = k >= 0 || lastInfo.z === 'belegt';
         if (wechsel && obs.size < 2) {
           due = Math.max(lastInfo.t + 60, lastLive && lastLive.t > lastInfo.t ? lastLive.t + 300 : 0); zweck = 'bestaetigung';
-        } else if (lastInfo.z === 'belegt') {
+        } else if (lastInfo.z === 'belegt' || unbewegt) {
           due = lastAny + (phase === 'morgen' ? Math.min(MORNING_LIVE_MAX, s.nightInterval * 60) : s.nightInterval * 60); zweck = 'intervall';
         }
       }
@@ -620,6 +632,16 @@ export function startAnalysis(deps) {
     for (const x of readings.filter(r => r.z)) {
       if (runs.at(-1)?.z === x.z) runs.at(-1).items.push(x); else runs.push({z: x.z, items: [x]});
     }
+    // Ohne Bewegung kein Ausflug: „leer“ nach „belegt“, vor dem keine Bewegungsaufnahme (und keine Aufnahmelücke) liegt,
+    // ist eine Fehlmessung (12.12. morgens: zwei Livebilder „leer“, ohne einen Clip davor oder danach bis zum nächsten Vogel)
+    runs = runs.reduce((out, run) => {
+      const prev = out.at(-1);
+      let items = run.items;
+      if (prev?.z === 'belegt' && run.z === 'leer') { const ab = bewegtAb(prev.items.at(-1).t); items = items.filter(x => x.t >= ab); }
+      if (!items.length) return out;
+      if (prev?.z === run.z) prev.items.push(...items); else out.push({z: run.z, items: [...items]});
+      return out;
+    }, []);
     // Eine einzelne abweichende Beobachtung, die eine Bestätigungsprüfung sofort widerlegt, ist eine Fehlmessung –
     // ebenso ein einzelnes „leer“, das die nächste Prüfung (Clip oder Livebild) binnen Minuten widerlegt
     // (z. B. Livebild mitten in einem Clip, dessen Anfangs- und Endbild den Vogel zeigen).
@@ -695,7 +717,6 @@ export function startAnalysis(deps) {
     const arten = belegtInfo.map(x => artAnzeige(x.r.art)).filter(a => a && a !== 'unbekannt');
     const art = arten.length ? Object.entries(arten.reduce((m, a) => ({...m, [a]: (m[a] || 0) + 1}), {})).sort((a, b) => b[1] - a[1])[0][0] : '';
     const windowOver = now >= night.birdEnd;
-    const lastInfo = info.at(-1);
     const main = perioden.reduce((a, p) => (!a || (p.bis ?? p.letzte) - p.von > (a.bis ?? a.letzte) - a.von ? p : a), null);
     const reason = !enabled ? 'KI aus' : st.kiStatus || (st.budgetGroups.has(group) ? 'Bildlimit erreicht' : '');
     const out = {
@@ -705,10 +726,10 @@ export function startAnalysis(deps) {
       dauer_h: main ? Math.round((((main.bis ?? (windowOver ? main.letzte : now))) - main.von) / 36) / 100 : 0,
       voegel: belegtInfo.length ? Math.max(...belegtInfo.map(x => x.r.anzahl || 1)) : 0, art,
       unterbrechungen: Math.max(0, perioden.length - 1),
-      zustand: lastInfo ? lastInfo.z : 'unbekannt',
-      jetzt_belegt: realtime && !windowOver && lastInfo ? lastInfo.z === 'belegt' : null,
-      seit: lastInfo ? (runs.at(-1)?.items[0].t ?? null) : null,
-      bestaetigt: lastInfo ? lastInfo.t : null,
+      zustand: runs.length ? runs.at(-1).z : 'unbekannt',
+      jetzt_belegt: realtime && !windowOver && runs.length ? runs.at(-1).z === 'belegt' : null,
+      seit: runs.length ? runs.at(-1).items[0].t : null,
+      bestaetigt: runs.length ? runs.at(-1).items.at(-1).t : null,
       perioden: perioden.map(p => ({von: p.von, bis: p.bis, von_unsicher: p.von_unsicher, bis_unsicher: p.bis_unsicher, letzte: p.letzte})),
       befunde, pruefungen: readings.filter(x => x.r).length, ungeprueft,
       status: '', auffaellig,
