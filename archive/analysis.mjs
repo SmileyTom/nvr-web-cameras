@@ -36,6 +36,7 @@ const EVENING_AFTER_SUNSET = 150 * 60;    // Abenddämmerung: bis 150 min nach S
 const MORNING_BEFORE_SUNRISE = 120 * 60;  // Morgendämmerung: ab 120 min vor Sonnenaufgang
 const MORNING_LIVE_MAX = 15 * 60;         // morgens bei Belegung spätestens alle 15 min ein Livebild
 const GAP_MIN = 10 * 60;                  // Aufnahmelücke: mindestens 10 min ohne jede Aufnahme
+const LEER_WIDERLEGT_MAX = 5 * 60;        // ein einzelnes „leer“, das die nächste Prüfung binnen 5 min widerlegt, ist eine Fehlmessung
 const RELEVANT = ['Vogel', 'Tier', 'Person', 'Fahrzeug'];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -342,6 +343,13 @@ function gegenFolge(t, dur) {
 // Fremdtier-Befund, den die Gegenprüfung nicht bestätigt hat (false = widerlegt, null = nicht möglich).
 // Ältere Ergebnisse ohne Gegenprüfung (Feld fehlt) gelten wie bisher als Befund.
 const unbestaetigt = b => b.typ === 'fremdes_tier' && (b.bestaetigt === false || b.bestaetigt === null);
+// Von der Gegenprüfung nicht bestätigt (widerlegt oder nicht eindeutig): nur ein Hinweis, keine Warnung
+const nichtBestaetigt = b => b.typ === 'fremdes_tier' && b.bestaetigt === false;
+// Kohl- und Blaumeise sind auf den Nachtbildern nicht sicher zu unterscheiden: angezeigt wird „Meise“.
+// Die Antwort der KI bleibt im Zwischenspeicher unverändert.
+const MEISE = /(?<![A-Za-zÄÖÜäöüß])[A-Za-zÄÖÜäöüß]*meise(n?)(?![A-Za-zÄÖÜäöüß])/gi;
+const meiseText = s => (typeof s === 'string' ? s.replace(MEISE, 'Meise$1') : s);
+const artAnzeige = a => (a && /meise$/i.test(a.trim()) ? 'Meise' : a);
 
 // Zustand, den eine Prüfung zeigt: 'belegt' | 'leer' | null (nicht beurteilbar)
 function nestZustand(r, src) {
@@ -552,7 +560,7 @@ export function startAnalysis(deps) {
         add({t: c.s, src: 'lang_anfang', c, r});
         add({t: c.e, src: 'lang', c, r});
         auffaellig.push({start: c.s, dauer: c.e - c.s, dauer_text: minSec(c.e - c.s), kategorie: r?.kategorie || '',
-          objekt: r?.objekt || '', beschreibung: r?.beschreibung || 'noch nicht ausgewertet', besonders: !!(r?.besonders || r?.fremdes_tier),
+          objekt: r?.objekt || '', beschreibung: meiseText(r?.beschreibung) || 'noch nicht ausgewertet', besonders: !!(r?.besonders || r?.fremdes_tier),
           fremdes_tier: !!r?.fremdes_tier, bild: thumbUrl(c), archiv: archiveUrl(c)});
         continue;
       }
@@ -564,6 +572,9 @@ export function startAnalysis(deps) {
       if (z && (before === null ? z === 'belegt' : z !== before)) add({t: c.s, src: 'anfang', c, r: await checkStart(c)});
       add({t: c.e, src: 'ende', c, r});
     }
+
+    // Zeitlich ordnen: Clips laufen nach ihrem Ende ein, ihr Anfangsbild liegt aber davor (evtl. vor einem Livebild)
+    readings.sort((a, b) => a.t - b.t);
 
     // 2. Live-Prüfung (nur während der laufenden Nacht): Grundzustand, Bestätigung, Intervall
     let nextDue = null;
@@ -609,11 +620,15 @@ export function startAnalysis(deps) {
     for (const x of readings.filter(r => r.z)) {
       if (runs.at(-1)?.z === x.z) runs.at(-1).items.push(x); else runs.push({z: x.z, items: [x]});
     }
-    // Eine einzelne abweichende Beobachtung, die eine Bestätigungsprüfung sofort widerlegt, ist eine Fehlmessung
+    // Eine einzelne abweichende Beobachtung, die eine Bestätigungsprüfung sofort widerlegt, ist eine Fehlmessung –
+    // ebenso ein einzelnes „leer“, das die nächste Prüfung (Clip oder Livebild) binnen Minuten widerlegt
+    // (z. B. Livebild mitten in einem Clip, dessen Anfangs- und Endbild den Vogel zeigen).
     runs = runs.filter((run, i) => {
       const prev = runs[i - 1], next = runs[i + 1];
       const single = new Set(run.items.map(x => x.obs)).size === 1;
-      return !(single && prev && next && next.z === prev.z && next.items[0].zweck === 'bestaetigung');
+      if (!(single && prev && next && next.z === prev.z)) return true;
+      if (next.items[0].zweck === 'bestaetigung') return false;
+      return !(run.z === 'leer' && next.items[0].t - run.items.at(-1).t <= LEER_WIDERLEGT_MAX);
     });
     runs = runs.reduce((out, run) => {
       if (out.at(-1)?.z === run.z) out.at(-1).items.push(...run.items); else out.push({z: run.z, items: [...run.items]});
@@ -651,7 +666,7 @@ export function startAnalysis(deps) {
       const xs = fremdeTiere.filter(x => x.obs === obs);
       const x = xs.find(y => bestaetigt(y) === true) || xs[0], ok = bestaetigt(x);
       befunde.push({typ: 'fremdes_tier', zeit: x.c ? x.c.s : x.t, objekt: (ok && x.gegen.objekt) || x.r.objekt || 'fremdes Tier',
-        beschreibung: x.r.beschreibung || '', bestaetigt: ok, gegenpruefung: x.gegen?.beschreibung || '',
+        beschreibung: meiseText(x.r.beschreibung) || '', bestaetigt: ok, gegenpruefung: meiseText(x.gegen?.beschreibung) || '',
         bild: x.c ? thumbUrl(x.c) : null, archiv: x.c ? archiveUrl(x.c) : archiveAt(ch, x.t)});
     }
     for (const p of perioden) {
@@ -668,16 +683,16 @@ export function startAnalysis(deps) {
       const fremd = nestFremd(x.r, x.src), echt = fremd && bestaetigt(x) === true;
       const k = echt ? 'Tier' : x.z === 'belegt' ? 'Vogel' : x.z === 'leer' ? 'leer' : fremd ? 'unklar' : (x.r.kategorie || 'unklar');
       const t = echt ? `${x.gegen.objekt || x.r.objekt || 'Fremdes Tier'} am Kasten`
-        : fremd ? `unbestätigt: ${x.r.objekt || 'fremdes Tier'}? (Gegenprüfung: ${x.gegen?.beschreibung || 'nicht möglich'})`
-          : x.z === 'belegt' ? `${x.r.anzahl > 1 ? `${x.r.anzahl} ` : ''}${x.r.art && x.r.art !== 'unbekannt' ? x.r.art : 'Vogel'} im Kasten`
-            : x.z === 'leer' ? 'Kasten leer' : (x.r.beschreibung || 'unklar');
+        : fremd ? `unbestätigt: ${x.r.objekt || 'fremdes Tier'}? (Gegenprüfung: ${meiseText(x.gegen?.beschreibung) || 'nicht möglich'})`
+          : x.z === 'belegt' ? `${x.r.anzahl > 1 ? `${x.r.anzahl} ` : ''}${x.r.art && x.r.art !== 'unbekannt' ? artAnzeige(x.r.art) : 'Vogel'} im Kasten`
+            : x.z === 'leer' ? 'Kasten leer' : (meiseText(x.r.beschreibung) || 'unklar');
       notes.push({ch, s: x.c.s, e: x.c.e, k, rel: k === 'Vogel' || k === 'Tier', t, ...(fremd ? {besonders: true} : {})});
     }
 
     // Ergebnis
     const info = readings.filter(x => x.z);
     const belegtInfo = info.filter(x => x.z === 'belegt' && x.r);
-    const arten = belegtInfo.map(x => x.r.art).filter(a => a && a !== 'unbekannt');
+    const arten = belegtInfo.map(x => artAnzeige(x.r.art)).filter(a => a && a !== 'unbekannt');
     const art = arten.length ? Object.entries(arten.reduce((m, a) => ({...m, [a]: (m[a] || 0) + 1}), {})).sort((a, b) => b[1] - a[1])[0][0] : '';
     const windowOver = now >= night.birdEnd;
     const lastInfo = info.at(-1);
@@ -779,11 +794,14 @@ export function startAnalysis(deps) {
 
   // Textzeile eines Nistkastens für Bericht, Sensorzustand und Log
   function nestLine(cam, box, realtime, windowOver) {
-    const warn = box.befunde.map(b => (b.typ !== 'fremdes_tier' ? `⚠️ nachts leer ${clock(b.zeit)}`
-      : unbestaetigt(b) ? `⚠️ unbestätigt: ${b.objekt}? ${clock(b.zeit)}` : `⚠️ ${b.objekt} ${clock(b.zeit)}`));
+    // Warnung: bestätigtes fremdes Tier, nachts leer, Gegenprüfung nicht möglich. Nicht bestätigt: nur ein Hinweis am Ende.
+    const warn = box.befunde.filter(b => !nichtBestaetigt(b)).map(b => (b.typ !== 'fremdes_tier' ? `⚠️ nachts leer ${clock(b.zeit)}`
+      : unbestaetigt(b) ? `⚠️ nicht gegengeprüft: ${b.objekt}? ${clock(b.zeit)}` : `⚠️ ${b.objekt} ${clock(b.zeit)}`));
     const head = `${cam.icon} ${cam.name}: ${warn.length ? `${warn.join(', ')} · ` : ''}`;
     const n = box.bewegungen, beweg = `${n} ${n === 1 ? 'Bewegung' : 'Bewegungen'}`;
-    const lang = box.auffaellig.length ? ` · ${box.auffaellig.length}× lang` : '';
+    const verdacht = box.befunde.filter(nichtBestaetigt);
+    const lang = (box.auffaellig.length ? ` · ${box.auffaellig.length}× lang` : '')
+      + (verdacht.length ? ` · ${verdacht.length}× Verdacht nicht bestätigt (${verdacht.map(b => clock(b.zeit)).join(', ')})` : '');
     if (!box.belegt) return `${head}${box.status}${n && !/keine Aufnahmen/.test(box.status) ? ` (${beweg})` : ''}${lang}`;
     const wer = [box.art, box.voegel > 1 ? `${box.voegel} Vögel` : ''].filter(Boolean).join(', ');
     const luecke = box.einflug_luecke ? ` (keine Aufnahmen ${clock(box.einflug_luecke[0])}–${clock(box.einflug_luecke[1])})` : '';
@@ -939,8 +957,10 @@ export function startAnalysis(deps) {
       }
       if (!cfg.calendar) continue;
       const gegenText = b => (unbestaetigt(b) ? ` · Gegenprüfung: ${b.gegenpruefung || 'nicht möglich'}` : '');
-      const befundZeilen = (k.befunde || []).map(b => `⚠️ ${clock(b.zeit)}: ${b.typ !== 'fremdes_tier' ? 'Kasten nachts leer'
-        : unbestaetigt(b) ? `unbestätigt: ${b.objekt}? am Kasten` : `${b.objekt} am Kasten`}${b.beschreibung ? ` – ${b.beschreibung}` : ''}${gegenText(b)}`);
+      const befundZeilen = (k.befunde || []).map(b => `${nichtBestaetigt(b) ? '•' : '⚠️'} ${clock(b.zeit)}: ${b.typ !== 'fremdes_tier' ? 'Kasten nachts leer'
+        : nichtBestaetigt(b) ? `nicht bestätigt: ${b.objekt}? am Kasten` : unbestaetigt(b) ? `unbestätigt: ${b.objekt}? am Kasten`
+          : `${b.objekt} am Kasten`}${b.beschreibung ? ` – ${b.beschreibung}` : ''}${gegenText(b)}`);
+      const warnen = (k.befunde || []).some(b => !nichtBestaetigt(b));
       if (k.belegt) {
         const details = [
           k.art ? `Art: ${k.art}` : '', `Vögel: ${k.voegel}`, `Bewegungen: ${k.bewegungen}`,
@@ -954,7 +974,7 @@ export function startAnalysis(deps) {
         const ende = k.ausflug || (k.perioden?.length ? Math.max(...k.perioden.map(p => p.letzte)) : k.einflug + 60);
         await hass.call('calendar', 'create_event', {
           entity_id: cfg.calendar,
-          summary: `🐦 ${cam.name}${k.art ? `: ${k.art}` : ''}${k.voegel > 1 ? ` (${k.voegel} Vögel)` : ''}${befundZeilen.length ? ' ⚠️' : ''}`,
+          summary: `🐦 ${cam.name}${k.art ? `: ${k.art}` : ''}${k.voegel > 1 ? ` (${k.voegel} Vögel)` : ''}${warnen ? ' ⚠️' : ''}`,
           description: details,
           start_date_time: haDateTime(k.einflug),
           end_date_time: haDateTime(Math.max(ende, k.einflug + 60)),
@@ -962,7 +982,8 @@ export function startAnalysis(deps) {
       } else {
         for (const b of (k.befunde || []).filter(x => x.typ === 'fremdes_tier')) {   // fremdes Tier ohne Belegung: eigener Eintrag
           await hass.call('calendar', 'create_event', {
-            entity_id: cfg.calendar, summary: `⚠️ ${cam.name}: ${unbestaetigt(b) ? `${b.objekt}? (unbestätigt)` : b.objekt}`,
+            entity_id: cfg.calendar, summary: nichtBestaetigt(b) ? `${cam.name}: ${b.objekt}? (nicht bestätigt)`
+              : `⚠️ ${cam.name}: ${unbestaetigt(b) ? `${b.objekt}? (unbestätigt)` : b.objekt}`,
             description: `${b.beschreibung || ''}${gegenText(b)}`,
             start_date_time: haDateTime(b.zeit), end_date_time: haDateTime(b.zeit + 300),
           });
@@ -1090,4 +1111,5 @@ export const _test = {
   nextDelay,
   setAsk(fn) { ask = fn; }, setPrepare(fn) { prepare = fn; }, prepareImage, maskFile, encodePng, inPolygon, sunUnix, makeNight,
   localToUnix, setPlace(z, la, lo) { tz = z; lat = la; lon = lo; }, hoursOfDay, clock, gapsOf, budgetShares, phaseOf, nestZustand, gegenFolge,
+  artAnzeige, meiseText,
 };
