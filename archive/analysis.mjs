@@ -11,6 +11,8 @@
 //    u. a. auf fremde Tiere wie Marder). Kurze Clips bleiben „nicht geprüft“.
 //  - Nachts ohne Belegung: jeder Clip wird geprüft (später Einflug).
 //  - Wechsel werden durch eine zweite Prüfung bestätigt; Aufnahmelücken (NVR aus) werden erkannt.
+//  - Ohne Bewegung kein Wechsel: Folgt auf einen Vogel ein „leer“, zeigt eine Bildfolge bis zum letzten Bild der
+//    Bewegung davor den Zustand bis zur nächsten Bewegung (Endprüfung); abweichende Livebilder sind Fehlmessungen.
 // Einstellungen (KI an/aus, Obergrenze, Schwellen, Puffer, Intervalle) liest der Dienst aus
 // HA-Helfern, Kameras, Masken und Bildbeschreibungen aus analysis.json (siehe analysis.example.json).
 import fs from 'node:fs/promises';
@@ -37,6 +39,7 @@ const MORNING_BEFORE_SUNRISE = 120 * 60;  // Morgendämmerung: ab 120 min vor So
 const MORNING_LIVE_MAX = 15 * 60;         // morgens bei Belegung spätestens alle 15 min ein Livebild
 const GAP_MIN = 10 * 60;                  // Aufnahmelücke: mindestens 10 min ohne jede Aufnahme
 const LEER_WIDERLEGT_MAX = 5 * 60;        // ein einzelnes „leer“, das die nächste Prüfung binnen 5 min widerlegt, ist eine Fehlmessung
+const ENDE_MAX_JE_LAUF = 6;               // höchstens so viele neue Endprüfungen je Nistkasten und Lauf (je 3–4 Bilder)
 const RELEVANT = ['Vogel', 'Tier', 'Person', 'Fahrzeug'];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -293,6 +296,15 @@ const SCHEMA_NEST_GEGEN = {
     objekt: NEST_OBJEKT,
   },
 };
+// Nistkasten: Endprüfung – Bildfolge bis zum allerletzten Bild einer Bewegungsaufnahme (Zustand nach dieser Bewegung)
+const SCHEMA_NEST_ENDE = {
+  type: 'object', additionalProperties: false, required: ['beschreibung', 'ausflug', 'ende'],
+  properties: {
+    beschreibung: {type: 'string', description: 'Was passiert in der Bildfolge? Höchstens 12 Wörter'},
+    ausflug: {type: 'boolean', description: 'true, wenn ein Vogel in der Bildfolge durch das Einflugloch hinausklettert (zuletzt nur noch der Schwanz im Loch oder nichts mehr zu sehen)'},
+    ende: {...NEST_ZUSTAND, description: 'Ist auf dem LETZTEN Bild ein Vogel im Kasten? Ist vom Vogel nur noch der Schwanz im Einflugloch zu sehen, ist der Kasten leer.'},
+  },
+};
 const SCHEMA_AUSSEN = {
   type: 'object', additionalProperties: false, required: ['vogel', 'beschreibung'],
   properties: {vogel: {type: 'boolean', description: 'Ist ein Vogel am, im Einflugloch oder direkt beim Vogelhaus zu sehen?'}, beschreibung: {type: 'string'}},
@@ -340,6 +352,15 @@ function gegenFolge(t, dur) {
   }
   return offs.sort((a, b) => a - b);
 }
+// Bildfolge für die Endprüfung: die letzten Sekunden einer Aufnahme bis zum allerletzten Bild (Sekunden ab Clip-Beginn)
+function endeFolge(dur) {
+  const offs = [];
+  for (const d of [9, 6, 3, 0.5]) {
+    const o = Math.max(0.5, dur - d);
+    if (!offs.some(x => Math.abs(x - o) < 1.5)) offs.push(o);
+  }
+  return offs;
+}
 // Fremdtier-Befund, den die Gegenprüfung nicht bestätigt hat (false = widerlegt, null = nicht möglich).
 // Ältere Ergebnisse ohne Gegenprüfung (Feld fehlt) gelten wie bisher als Befund.
 const unbestaetigt = b => b.typ === 'fremdes_tier' && (b.bestaetigt === false || b.bestaetigt === null);
@@ -354,11 +375,11 @@ const artAnzeige = a => (a && /meise$/i.test(a.trim()) ? 'Meise' : a);
 // Zustand, den eine Prüfung zeigt: 'belegt' | 'leer' | null (nicht beurteilbar)
 function nestZustand(r, src) {
   if (!r) return null;
-  const k = src === 'lang' ? r.ende : src === 'lang_anfang' ? r.anfang : r.kategorie;
+  const k = src === 'lang' || src === 'endpruefung' ? r.ende : src === 'lang_anfang' ? r.anfang : r.kategorie;
   return k === 'Vogel' ? 'belegt' : k === 'leer' ? 'leer' : null;
 }
 function nestFremd(r, src) {
-  if (!r || src === 'lang_anfang') return false;
+  if (!r || src === 'lang_anfang' || src === 'endpruefung') return false;
   return src === 'lang' ? !!r.fremdes_tier : r.kategorie === 'anderes Tier';
 }
 // Aufnahmelücken: Zeiträume ≥ GAP_MIN ohne jede Aufnahme (alle Kanäle, auch Daueraufnahme).
@@ -545,24 +566,41 @@ export function startAnalysis(deps) {
     };
     // true | false (widerlegt oder nicht eindeutig erkennbar) | null (nicht möglich)
     const bestaetigt = x => (x.gegen ? !!x.gegen.fremdes_tier && x.gegen.eindeutig !== false : null);
+    // Endprüfung: Bildfolge bis zum allerletzten Bild einer Aufnahme – der Zustand nach dieser Bewegung
+    const checkEndeGenau = c => cached(st, `A:${ch}:${c.s}`, endeFolge(c.e - c.s).length, enabled, async () => {
+      const offs = endeFolge(c.e - c.s), imgs = [];
+      for (const off of offs) imgs.push(await prepare(await deps.grabFrame(c.raw, off, {width: 640}), cam, dir));
+      return ask(cam, `Innenansicht eines Vogel-Nistkastens (Kamera oben): ${offs.length} Bilder in zeitlicher Reihenfolge vom ENDE einer `
+        + `Bewegungsaufnahme (${clock(c.s)}–${clock(c.e)}), das letzte ist das allerletzte Bild der Aufnahme. Ist auf dem letzten Bild `
+        + 'noch ein Vogel im Kasten, oder ist der Kasten leer? Klettert ein Vogel durch das Einflugloch hinaus?',
+      imgs, 'nistkasten_ende', SCHEMA_NEST_ENDE);
+    }, group);
 
     // Ohne Bewegung kein Ausflug: frühester Zeitpunkt ab a, zu dem eine Bewegungsaufnahme läuft oder eine Aufnahmelücke
     // beginnt (dann ist nichts auszuschließen). Ein „leer“ vor diesem Zeitpunkt zeigt nur, dass der Vogel nicht erkannt wurde.
     const bewegtAb = a => Math.min(Infinity, ...own.filter(c => c.e >= a).map(c => c.s), ...gaps.filter(([, g1]) => g1 > a).map(([g0]) => g0));
+    // Nächste Bewegung nach dem Ende von Clip c (Beginn einer späteren Aufnahme oder einer Aufnahmelücke)
+    const bewegtNach = c => Math.min(Infinity, ...own.filter(k => k !== c && k.e > c.e).map(k => k.s), ...gaps.filter(([, g1]) => g1 > c.e).map(([g0]) => g0));
 
     // 1. Prüfungen in zeitlicher Reihenfolge; ob ein Clip nachts geprüft wird, hängt vom letzten Zustand ab
-    const readings = [], auffaellig = [];
-    let last = null, ungeprueft = 0, lastBelegtT = null;
+    const readings = [], auffaellig = [], uebersprungen = [];
+    let last = null, lastBelegtT = null, endeZ = null;   // endeZ: Ergebnis der Endprüfung der zuletzt durchlaufenen Aufnahme
     const add = x => {
-      x.z = nestZustand(x.r, x.src); x.obs = x.c ? `c${x.c.s}` : `l${x.t}`; readings.push(x);
+      x.z0 = x.z = nestZustand(x.r, x.src); x.obs = x.c ? `c${x.c.s}` : `l${x.t}`; readings.push(x);
+      if (x.src === 'live' && endeZ && x.z && x.z !== endeZ) return;   // widerspricht der Endprüfung ohne Bewegung dazwischen (1b.)
       if (x.z) last = x.z;
       if (x.z === 'belegt') lastBelegtT = Math.max(lastBelegtT ?? x.t, x.t);
+    };
+    const addEnde = c => {   // vorhandene Endprüfung (Zwischenspeicher) direkt nach den übrigen Prüfungen der Aufnahme
+      const r = st.ai[`A:${ch}:${c.s}`];
+      if (r) { add({t: c.e, src: 'endpruefung', c, r}); endeZ = nestZustand(r, 'endpruefung'); }
     };
     const lives = nest.live.filter(l => l.t >= night.birdStart && l.t < night.birdEnd);
     const items = [...own.map(c => ({t: c.e, c})), ...lives.map(l => ({t: l.t, live: l}))].sort((a, b) => a.t - b.t);
     for (const it of items) {
       if (it.live) { add({t: it.t, src: 'live', r: st.ai[it.live.key] || null, zweck: it.live.zweck}); continue; }
       const c = it.c;
+      endeZ = null;
       if (c.e - c.s >= longSec) {
         const r = await checkLong(c);
         add({t: c.s, src: 'lang_anfang', c, r});
@@ -570,9 +608,10 @@ export function startAnalysis(deps) {
         auffaellig.push({start: c.s, dauer: c.e - c.s, dauer_text: minSec(c.e - c.s), kategorie: r?.kategorie || '',
           objekt: r?.objekt || '', beschreibung: meiseText(r?.beschreibung) || 'noch nicht ausgewertet', besonders: !!(r?.besonders || r?.fremdes_tier),
           fremdes_tier: !!r?.fremdes_tier, bild: thumbUrl(c), archiv: archiveUrl(c)});
+        addEnde(c);
         continue;
       }
-      if (phaseOf(night, c.s) === 'nacht' && last === 'belegt') { ungeprueft++; continue; }
+      if (phaseOf(night, c.s) === 'nacht' && last === 'belegt') { uebersprungen.push(c); addEnde(c); continue; }
       const before = last;
       const r = await checkEnd(c);
       const z = nestZustand(r, 'ende');
@@ -581,10 +620,53 @@ export function startAnalysis(deps) {
       const ersteBewegung = z === 'leer' && before === 'leer' && lastBelegtT !== null && bewegtAb(lastBelegtT) >= c.s;
       if (z && (before === null ? z === 'belegt' : z !== before || ersteBewegung)) add({t: c.s, src: 'anfang', c, r: await checkStart(c)});
       add({t: c.e, src: 'ende', c, r});
+      addEnde(c);
     }
 
-    // Zeitlich ordnen: Clips laufen nach ihrem Ende ein, ihr Anfangsbild liegt aber davor (evtl. vor einem Livebild)
+    // Zeitlich ordnen: Clips laufen nach ihrem Ende ein, ihr Anfangsbild liegt aber davor (evtl. vor einem Livebild).
+    // Die Sortierung ist stabil: Die Endprüfung bleibt hinter dem Endbild derselben Aufnahme.
     readings.sort((a, b) => a.t - b.t);
+
+    // 1b. Endprüfung bei einem Wechsel „belegt“ → „leer“, der nicht in einer Aufnahme selbst liegt (Anfang Vogel, Ende leer):
+    // Das Ende der letzten Bewegung davor wird genauer geprüft (Bildfolge bis zum allerletzten Bild). Bis zur nächsten
+    // Bewegung ändert sich nichts – abweichende Prüfungen dazwischen (meist Livebilder) sind Fehlmessungen, in beide
+    // Richtungen (10.12.: Vogel saß, Livebilder „leer“; 12.12. VH2: ausgeflogen, Livebilder „fünf Meisen“). Zeigt auch das
+    // Ende „leer“, wird die Bewegung davor geprüft, solange sie nach dem letzten Vogel lag: So wird der Ausflug einer
+    // Aufnahme zugeordnet.
+    const endeVon = c => readings.find(x => x.src === 'endpruefung' && x.c === c) || null;
+    const versucht = new Set(readings.filter(x => x.src === 'endpruefung').map(x => x.c));
+    const verwerfen = () => {
+      for (const x of readings) { x.z = x.z0; x.verworfen = false; }
+      for (const a of readings.filter(x => x.src === 'endpruefung' && x.z0)) {
+        const bis = bewegtNach(a.c);
+        for (const x of readings) {
+          if (x.z && x.c !== a.c && x.z !== a.z0 && x.t >= a.t && x.t < bis) { x.z = null; x.verworfen = true; }
+        }
+      }
+    };
+    const endpruefungen = async () => {
+      for (let n = 0; n < ENDE_MAX_JE_LAUF; n++) {
+        verwerfen();
+        const info = readings.filter(x => x.z);
+        let ziel = null;
+        for (let i = 1; i < info.length && !ziel; i++) {
+          const prev = info[i - 1], y = info[i];
+          if (prev.z !== 'belegt' || y.z !== 'leer' || (y.c && y.c === prev.c)) continue;   // im selben Clip: Anfang Vogel, Ende leer
+          let k = own.findLast(c => c.s < y.t);   // letzte Bewegung vor dem „leer“ (bzw. die Aufnahme, deren Ende „leer“ zeigt)
+          if (k && versucht.has(k)) {   // schon genauer geprüft: zeigt ihr Ende „leer“, die Bewegung davor (nach dem letzten Vogel)
+            k = endeVon(k)?.z0 === 'leer' ? own.findLast(c => c.s < k.s && c.e > prev.t) : null;
+            if (k && versucht.has(k)) k = null;
+          }
+          ziel = k || null;
+        }
+        if (!ziel) return;
+        versucht.add(ziel);
+        const r = await checkEndeGenau(ziel);
+        if (r) { add({t: ziel.e, src: 'endpruefung', c: ziel, r}); readings.sort((a, b) => a.t - b.t); }
+      }
+      verwerfen();
+    };
+    await endpruefungen();
 
     // 2. Live-Prüfung (nur während der laufenden Nacht): Grundzustand, Bestätigung, Intervall
     let nextDue = null;
@@ -615,6 +697,7 @@ export function startAnalysis(deps) {
         const r = await one(key, `Innenansicht eines Vogel-Nistkastens, aktuelles Livebild (${clock(now)}). ${NEST_FRAGE}`, () => deps.snapshot(ch));
         nest.live.push({t: now, key, zweck});
         add({t: now, src: 'live', r, zweck});
+        await endpruefungen();   // z. B. „leer“ nach „Vogel“: gleich das Ende der letzten Bewegung genauer prüfen
         nextDue = now + 60;   // gleich neu bewerten (z. B. Bestätigung)
       } else if (due !== null) nextDue = due;
     }
@@ -672,8 +755,12 @@ export function startAnalysis(deps) {
       let bis = null, bisUnsicher = false, bisAb = null, bisLuecke = null;
       if (y0) {
         bisAb = lastIn.t;
-        if ((y0.src === 'ende' || y0.src === 'lang') && lastIn.c === y0.c) { bis = y0.c.e; }   // im Clip ausgeflogen
-        else { bis = y0.src === 'live' ? y0.t : y0.c ? (y0.src === 'ende' || y0.src === 'lang' ? y0.c.e : y0.c.s) : y0.t; bisUnsicher = true; }
+        const amEnde = y0.src === 'ende' || y0.src === 'lang' || y0.src === 'endpruefung';
+        // Im Clip ausgeflogen: Anfang bzw. Endbild mit Vogel und Ende leer, die Endprüfung sieht ihn hinausklettern, oder
+        // es war seit dem letzten Vogel die einzige Bewegung (ohne Bewegung kein Ausflug)
+        const einzige = amEnde && !own.some(k => k !== y0.c && k.e > lastIn.t && k.s < y0.c.s);
+        if (amEnde && (lastIn.c === y0.c || (y0.src === 'endpruefung' && y0.r.ausflug === true) || einzige)) { bis = y0.c.e; }
+        else { bis = y0.src === 'live' ? y0.t : y0.c ? (amEnde ? y0.c.e : y0.c.s) : y0.t; bisUnsicher = true; }
         bisLuecke = gapIn(lastIn.t, y0.t);
         if (bisLuecke) bisUnsicher = true;
       }
@@ -701,13 +788,17 @@ export function startAnalysis(deps) {
 
     // Archivseite: Einordnung nur für tatsächlich geprüfte Clips
     for (const x of readings) {
-      if (!x.c || !(x.src === 'ende' || x.src === 'lang') || !x.r) continue;
+      if (!x.c || !(x.src === 'ende' || x.src === 'lang' || x.src === 'endpruefung') || !x.r) continue;
+      const raus = x.src === 'endpruefung' && x.r.ausflug === true;
+      // Endprüfung nur, wenn sie etwas Neues zeigt (Ausflug, anderer Zustand oder Clip sonst ungeprüft)
+      if (x.src === 'endpruefung' && !raus && readings.some(y => y.c === x.c && (y.src === 'ende' || y.src === 'lang') && y.r && y.z0 === x.z0)) continue;
       const fremd = nestFremd(x.r, x.src), echt = fremd && bestaetigt(x) === true;
-      const k = echt ? 'Tier' : x.z === 'belegt' ? 'Vogel' : x.z === 'leer' ? 'leer' : fremd ? 'unklar' : (x.r.kategorie || 'unklar');
+      const k = echt ? 'Tier' : x.z0 === 'belegt' || raus ? 'Vogel' : x.z0 === 'leer' ? 'leer' : fremd ? 'unklar' : (x.r.kategorie || 'unklar');
       const t = echt ? `${x.gegen.objekt || x.r.objekt || 'Fremdes Tier'} am Kasten`
         : fremd ? `unbestätigt: ${x.r.objekt || 'fremdes Tier'}? (Gegenprüfung: ${meiseText(x.gegen?.beschreibung) || 'nicht möglich'})`
-          : x.z === 'belegt' ? `${x.r.anzahl > 1 ? `${x.r.anzahl} ` : ''}${x.r.art && x.r.art !== 'unbekannt' ? artAnzeige(x.r.art) : 'Vogel'} im Kasten`
-            : x.z === 'leer' ? 'Kasten leer' : (meiseText(x.r.beschreibung) || 'unklar');
+          : raus ? 'Vogel fliegt aus'
+            : x.z0 === 'belegt' ? `${x.r.anzahl > 1 ? `${x.r.anzahl} ` : ''}${x.r.art && x.r.art !== 'unbekannt' ? artAnzeige(x.r.art) : 'Vogel'} im Kasten`
+              : x.z0 === 'leer' ? 'Kasten leer' : (meiseText(x.r.beschreibung) || 'unklar');
       notes.push({ch, s: x.c.s, e: x.c.e, k, rel: k === 'Vogel' || k === 'Tier', t, ...(fremd ? {besonders: true} : {})});
     }
 
@@ -731,7 +822,7 @@ export function startAnalysis(deps) {
       seit: runs.length ? runs.at(-1).items[0].t : null,
       bestaetigt: runs.length ? runs.at(-1).items.at(-1).t : null,
       perioden: perioden.map(p => ({von: p.von, bis: p.bis, von_unsicher: p.von_unsicher, bis_unsicher: p.bis_unsicher, letzte: p.letzte})),
-      befunde, pruefungen: readings.filter(x => x.r).length, ungeprueft,
+      befunde, pruefungen: readings.filter(x => x.r).length, ungeprueft: uebersprungen.filter(c => !endeVon(c)).length,
       status: '', auffaellig,
     };
     if (main) {
@@ -1131,6 +1222,6 @@ function nextDelay(night, now, s, nextDue, realtime) {
 export const _test = {
   nextDelay,
   setAsk(fn) { ask = fn; }, setPrepare(fn) { prepare = fn; }, prepareImage, maskFile, encodePng, inPolygon, sunUnix, makeNight,
-  localToUnix, setPlace(z, la, lo) { tz = z; lat = la; lon = lo; }, hoursOfDay, clock, gapsOf, budgetShares, phaseOf, nestZustand, gegenFolge,
+  localToUnix, setPlace(z, la, lo) { tz = z; lat = la; lon = lo; }, hoursOfDay, clock, gapsOf, budgetShares, phaseOf, nestZustand, gegenFolge, endeFolge,
   artAnzeige, meiseText,
 };
